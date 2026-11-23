@@ -1,0 +1,21 @@
+{
+  "name": "quanwen",
+  "version": "0.1.0",
+  "private": true,
+  "description": "圈问 — 圈一下，接着问。自带 API 的屏幕 AI 助手。",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "node electron/dev.cjs",
+    "preview": "vite --host 127.0.0.1",
+    "build": "vite build && node electron/build-mouse-hook.cjs",
+    "start": "npm run build && electron .",
+    "test": "node --test tests/*.test.cjs",
+    "test:ui": "playwright test",
+    "test:desktop": "npm run build && node tests/desktop-smoke.cjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "electron": "^45.4.1",
+    "vite": "^8.3.8"
+  }
+}
