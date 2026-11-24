@@ -122,7 +122,7 @@ const sendInput = (event) => {
     await chat.getByRole('button', { name: '发送问题' }).click();
     await expect(chat.locator('.message.assistant')).toContainText('本机测试服务已收到选区');
     expect(requests).toHaveLength(1);
-    expect(requests[0].messages[0].content[1].image_url.url).toMatch(/^data:image\/png;base64,/);
+    expect(requests[0].messages[0].content[1].image_url.url).toMatch(/^data:image\/jpeg;base64,/);
     expect(requests[0].enable_thinking).toBe(false);
     await chat.locator('#question').fill('继续解释'); await chat.keyboard.press('Enter');
     await expect(chat.locator('.message.assistant')).toHaveCount(2);
@@ -143,13 +143,13 @@ const sendInput = (event) => {
       await expect(chat.getByRole('button', { name: '发送问题' })).toBeVisible();
       const first = requests.at(-1);
       if (protocol === 'dashscope') {
-        expect(first.input.messages[0].content[1].image).toMatch(/^data:image\/png;base64,/);
+        expect(first.input.messages[0].content[1].image).toMatch(/^data:image\/jpeg;base64,/);
         expect(first.parameters).toEqual({ incremental_output: true, enable_thinking: false });
       } else if (protocol === 'anthropic') {
-        expect(first.messages[0].content[1].source.media_type).toBe('image/png');
+        expect(first.messages[0].content[1].source.media_type).toBe('image/jpeg');
         expect(first.messages[0].content[1].source.data).toBeTruthy();
       } else {
-        expect(first.input[0].content[1].image_url).toMatch(/^data:image\/png;base64,/);
+        expect(first.input[0].content[1].image_url).toMatch(/^data:image\/jpeg;base64,/);
         expect(first.store).toBe(false);
       }
       await chat.locator('#question').fill('继续解释'); await chat.keyboard.press('Enter');

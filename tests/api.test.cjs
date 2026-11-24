@@ -168,7 +168,7 @@ test('validateMessages enforces the global image count and PNG data URL format',
   assert.equal(validateMessages([user([image(), image()]), user([image(), image()])]).length, 2);
   assert.throws(() => validateMessages([user([image(), image()]), user([image(), image(), image()])]), /4/);
   for (const url of [undefined, null, 42, 'https://example.com/image.png', 'file:///image.png',
-    PNG.replace('image/png', 'image/jpeg'), PNG.replace(';base64', ';charset=utf-8;base64'),
+    PNG.replace('image/png', 'image/gif'), PNG.replace('image/png', 'image/svg+xml'), PNG.replace(';base64', ';charset=utf-8;base64'),
     'data:image/png;base64,', 'data:image/png;base64,A', 'data:image/png;base64,AAA',
     'data:image/png;base64,A===', 'data:image/png;base64,AA=A', 'data:image/png;base64,====',
     'data:image/png;base64,AA==AAAA', 'data:image/png;base64,AA-_', 'data:image/png;base64,AA!!',
@@ -568,7 +568,7 @@ function expectedBody(protocol, fixedOptions = {}) {
     ] }, parameters: { incremental_output: true, ...fixedOptions },
   };
   if (protocol === 'anthropic') return {
-    model: 'vision-local', max_tokens: 4096, stream: true, messages: [
+    model: 'vision-local', max_tokens: 8192, stream: true, messages: [
       { role: 'user', content: [{ type: 'text', text: '解释截图' }, {
         type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG.split(',')[1] },
       }] },
@@ -778,3 +778,43 @@ test('Responses accepts completed-only gateways and rejects incomplete status wi
   await rejectsSafely(protocolRequest(streamed, 'responses'), /API 返回错误/);
 });
 
+test('validateMessages accepts JPEG and WebP screenshots in addition to PNG', () => {
+  for (const type of ['jpeg', 'webp', 'png']) {
+    const url = PNG.replace('image/png', `image/${type}`);
+    assert.equal(validateMessages([user([image(url)])])[0].content[0].image_url.url, url);
+  }
+});
+
+test('system prompts map to each protocol and are omitted when empty', async (t) => {
+  const received = [];
+  const base = await localServer(t, async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push(JSON.parse(Buffer.concat(chunks).toString()));
+    const protocol = req.url.endsWith('/messages') ? 'anthropic' : req.url.endsWith('/responses') ? 'responses'
+      : req.url.endsWith('/generation') ? 'dashscope' : 'openai';
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(jsonPayload(protocol, '回答')));
+  });
+  const system = '请始终使用简体中文回答。';
+  const jpeg = PNG.replace('image/png', 'image/jpeg');
+  const messages = [user([{ type: 'text', text: '解释截图' }, image(jpeg)])];
+  const bases = { openai: '/v1', dashscope: '/api/v1', anthropic: '/proxy', responses: '/v1' };
+  for (const protocol of FORMATS) {
+    await request(base, { config: { baseUrl: `${base}${bases[protocol]}`, model: 'vision-local', protocol }, messages, system: `  ${system}  ` });
+    const body = received.at(-1);
+    if (protocol === 'openai') assert.deepEqual(body.messages[0], { role: 'system', content: system });
+    if (protocol === 'dashscope') assert.deepEqual(body.input.messages[0], { role: 'system', content: [{ text: system }] });
+    if (protocol === 'anthropic') {
+      assert.equal(body.system, system);
+      assert.equal(body.messages[0].content[1].source.media_type, 'image/jpeg');
+    }
+    if (protocol === 'responses') assert.equal(body.instructions, system);
+    await request(base, { config: { baseUrl: `${base}${bases[protocol]}`, model: 'vision-local', protocol }, messages, system: '' });
+    const plain = received.at(-1);
+    assert.equal(JSON.stringify(plain).includes(system), false);
+    assert.equal('system' in plain || 'instructions' in plain, false);
+  }
+  await rejectsSafely(request(base, { system: 42 }), /提示词/);
+  await rejectsSafely(request(base, { system: 'x'.repeat(10000) }), /提示词/);
+});

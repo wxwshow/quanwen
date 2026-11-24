@@ -177,6 +177,8 @@ test('capture selection opens conversation, supports annotations, streaming, sto
   await page.locator('#question').fill('继续说明'); await page.keyboard.press('Enter');
   await expect(page.locator('.message.assistant')).toHaveCount(2);
   await expect(page.locator('.message.assistant').last()).toContainText('继续追问');
+  await expect(page.locator('.message.assistant').last().locator('.message-content li')).toHaveCount(3);
+  await expect(page.locator('.message.assistant').last().locator('.message-content strong')).toHaveText('不会调用真实 API');
   await expect(page.getByRole('button', { name: '发送问题' })).toBeVisible();
   await page.screenshot({ path: path.join(__dirname, '..', 'artifacts', 'chat.png') });
   await page.getByRole('button', { name: '清空对话' }).click();

@@ -5,21 +5,11 @@ import { initCapture } from './capture.js';
 import { initChat } from './chat.js';
 import { providers, protocols } from './providers.json';
 import { initAppearance, THEMES, FONT_MIN, FONT_MAX, FONT_DEFAULT } from './appearance.js';
+import { toast, windowControls, bindWindowControls } from './ui.js';
+import { ANSWER_LANGUAGES, rules } from './rules.js';
 
 const app = document.querySelector('#app');
 const view = new URLSearchParams(location.search).get('view') || 'home';
-export function toast(message) {
-  document.querySelector('.toast')?.remove();
-  const node = document.createElement('div'); node.className = 'toast'; node.setAttribute('role', 'status'); node.textContent = message;
-  document.body.append(node); setTimeout(() => node.remove(), 4500);
-}
-export function windowControls() {
-  return `<div class="window-controls"><button class="icon-button" data-minimize aria-label="最小化">${icon('minus')}</button><button class="icon-button close-button" data-close aria-label="关闭窗口">${icon('close')}</button></div>`;
-}
-export function bindWindowControls() {
-  document.querySelector('[data-close]')?.addEventListener('click', () => bridge.closeWindow());
-  document.querySelector('[data-minimize]')?.addEventListener('click', () => bridge.minimizeWindow());
-}
 bridge.onNotice(toast);
 
 async function initHome() {
@@ -126,6 +116,10 @@ async function initHome() {
       <label class="field-label" for="base-url">API 地址<span>Base URL</span></label><input id="base-url" name="baseUrl" type="url" placeholder="填写服务商提供的 API 地址" value="${esc(settings.baseUrl)}" spellcheck="false" autocomplete="off" maxlength="2048"><p id="protocol-hint" class="field-help"></p>
       <div class="field-label-row"><label class="field-label" for="api-key">API 密钥<span>API Key</span></label>${settings.hasKey ? '<button type="button" id="clear-key" class="text-button muted">移除已存密钥</button>' : ''}</div><input id="api-key" name="apiKey" type="password" placeholder="${settings.hasKey ? '已加密保存；同一服务留空保持不变' : '粘贴此服务商的 API Key'}" autocomplete="new-password" maxlength="4096"><p id="key-hint" class="field-help"></p>
       <label class="field-label" for="model">模型名称<span>Model ID</span></label><input id="model" name="model" value="${esc(settings.model)}" spellcheck="false" maxlength="128"><p class="field-help">必须支持图片输入；名称可按控制台修改。模型开通、额度与费用由服务商管理。</p>
+      </section>
+      <section class="settings-card api-card preference-card"><div class="card-heading"><span class="setting-symbol">${icon('message')}</span><div><h2>回答偏好</h2><p>每次提问都会附带，换模型也依然有效</p></div><span class="subtle-badge">可选</span></div>
+      <label class="field-label" for="answer-language">回答语言<span>Language</span></label><select id="answer-language" name="answerLanguage">${ANSWER_LANGUAGES.map((item) => `<option value="${esc(item.id)}" ${item.id === (settings.answerLanguage || 'auto') ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select><p class="field-help">「跟随提问语言」时不附加任何语言要求。</p>
+      <label class="field-label" for="system-prompt">自定义提示词<span>System Prompt</span></label><textarea id="system-prompt" name="systemPrompt" rows="4" maxlength="${rules.systemPromptMax}" spellcheck="false" placeholder="例如：先给结论，再分点解释；代码问题请给出可运行的示例。">${esc(settings.systemPrompt || '')}</textarea><p class="field-help">留空则不附加。最多 ${rules.systemPromptMax} 字，只发送给上面配置的模型。</p>
       </section><div class="privacy-callout">${icon('lock')}<p>截图不会自动上传。只有你点击发送，选区与当前对话才会发给上述 API；截图和对话不落盘保存。</p></div><div class="form-footer"><span id="save-hint">修改后记得保存</span><button class="button primary" type="submit">${icon('check')} 保存配置</button></div></form>`;
   }
   function updateApiHelp() {
@@ -207,6 +201,8 @@ async function initHome() {
       next.baseUrl = document.querySelector('#base-url').value.trim(); next.model = document.querySelector('#model').value.trim();
       next.provider = document.querySelector('#provider').value; next.protocol = document.querySelector('#protocol').value;
       next.apiKey = document.querySelector('#api-key').value.trim(); next.clearKey = clearKey;
+      next.answerLanguage = document.querySelector('#answer-language').value;
+      next.systemPrompt = document.querySelector('#system-prompt').value.trim();
     } else {
       next.shortcut = draftShortcut;
       next.keyboardMode = document.querySelector('input[name="keyboardMode"]:checked').value;

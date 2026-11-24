@@ -1,15 +1,7 @@
 import { bridge } from './bridge.js';
+import { FONT_MIN, FONT_MAX, FONT_DEFAULT, THEMES, clampFontSize, validTheme } from './rules.js';
 
-export const FONT_MIN = 14;
-export const FONT_MAX = 22;
-export const FONT_DEFAULT = 16;
-export const THEMES = [{ id: 'light', name: '浅色' }, { id: 'dark', name: '深色' }, { id: 'system', name: '跟随系统' }];
-
-export const clampFontSize = (value) => {
-  const size = Math.round(Number(value));
-  return Number.isFinite(size) ? Math.min(FONT_MAX, Math.max(FONT_MIN, size)) : FONT_DEFAULT;
-};
-export const validTheme = (value) => THEMES.some((item) => item.id === value) ? value : 'light';
+export { FONT_MIN, FONT_MAX, FONT_DEFAULT, THEMES, clampFontSize, validTheme };
 export const resolveTheme = (theme) => theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
 
 export function initAppearance(initial) {

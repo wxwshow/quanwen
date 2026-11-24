@@ -1,20 +1,21 @@
 const { app, BrowserWindow, ipcMain, desktopCapturer, screen, safeStorage, Tray, Menu, nativeImage, nativeTheme } = require('electron');
 const { spawn } = require('node:child_process');
-const fs = require('node:fs/promises');
 const path = require('node:path');
 const { normalizeConfig, streamChat } = require('./api.cjs');
 const { parseShortcut, validateInputSettings } = require('./input.cjs');
+const { rules, clampFontSize, validTheme, normalizePreferences, buildSystemPrompt } = require('./settings.cjs');
+const { createConfigStore } = require('./config-store.cjs');
+const { createScreenGrab } = require('./screen-grab.cjs');
 
 app.setName('圈问');
-const DEFAULTS = { baseUrl: '', model: '', provider: 'custom', protocol: 'openai', shortcut: 'Control+Shift+Space', keyboardMode: 'tap', mouseButton: 'none', mouseMode: 'hold', fontSize: 16, theme: 'light' };
+const DEFAULTS = { baseUrl: '', model: '', provider: 'custom', protocol: 'openai', shortcut: 'Control+Shift+Space', keyboardMode: 'tap', mouseButton: 'none', mouseMode: 'hold', fontSize: rules.fontSize.default, theme: 'light', systemPrompt: '', answerLanguage: 'auto' };
+const IMAGE_PAYLOAD = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
+const MAX_IMAGE_PAYLOAD = 12 * 1024 * 1024;
 let settings = { ...DEFAULTS };
 let encryptedKey = '';
 let mainWindow, chatWindow, overlayWindow, tray, inputProcess;
 let inputReady = false;
 let inputRecording = false;
-let grabProcess = null;
-let grabReady = false;
-let grabJob = null;
 let capture = null;
 let captureSession = 0;
 let chatImage = null;
@@ -23,12 +24,13 @@ let chatVersion = 0;
 let request = null;
 let quitting = false;
 let startupNotice = '';
-const configPath = () => path.join(app.getPath('userData'), 'settings.json');
+let store = null;
+const grabber = createScreenGrab(path.join(__dirname, '..', 'assets', 'Quanwen.ScreenGrab.exe'));
+const configStore = () => store || (store = createConfigStore(path.join(app.getPath('userData'), 'settings.json')));
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const publicSettings = () => ({ ...settings, hasKey: Boolean(encryptedKey), native: true, inputReady, notice: startupNotice });
-const clampFontSize = (value) => { const size = Math.round(Number(value)); return Number.isFinite(size) ? Math.min(22, Math.max(14, size)) : 16; };
-const validTheme = (value) => ['light', 'dark', 'system'].includes(value) ? value : 'light';
 const resolvedTheme = () => settings.theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : settings.theme;
+const WINDOW_BACKGROUND = { light: '#faf9f5', dark: '#262624' };
 
 function send(win, name, data) {
   if (win && !win.isDestroyed()) win.webContents.send(name, data);
@@ -39,9 +41,13 @@ function notify(message) {
   send(chatWindow, 'notice', message);
 }
 
+function broadcastSettings() {
+  for (const win of [mainWindow, chatWindow, overlayWindow]) send(win, 'settings:changed', publicSettings());
+}
+
 function makeWindow(view, options) {
   const win = new BrowserWindow({
-    backgroundColor: resolvedTheme() === 'dark' ? '#0e1411' : '#f4f3ed', show: false, frame: false,
+    backgroundColor: WINDOW_BACKGROUND[resolvedTheme()], show: false, frame: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
     ...options,
   });
@@ -68,10 +74,11 @@ function showMain(tab = 'home') {
 
 async function readSettings() {
   try {
-    const data = JSON.parse(await fs.readFile(configPath(), 'utf8'));
+    const data = await configStore().read();
     settings = { ...DEFAULTS, ...validateInputSettings({ ...DEFAULTS, ...data }) };
-    settings.fontSize = clampFontSize(settings.fontSize);
-    settings.theme = validTheme(settings.theme);
+    settings.fontSize = clampFontSize(data.fontSize);
+    settings.theme = validTheme(data.theme);
+    try { Object.assign(settings, normalizePreferences(data)); } catch { Object.assign(settings, normalizePreferences({})); }
     if (data.baseUrl && data.model) Object.assign(settings, normalizeConfig(data));
     encryptedKey = typeof data.encryptedKey === 'string' ? data.encryptedKey : '';
     if (encryptedKey) safeStorage.decryptString(Buffer.from(encryptedKey, 'base64'));
@@ -125,67 +132,15 @@ function handleInput(line) {
   }
 }
 
-function stopGrab() {
-  const child = grabProcess;
-  grabProcess = null; grabReady = false;
-  if (grabJob) { clearTimeout(grabJob.timer); const job = grabJob; grabJob = null; job.reject(new Error('截屏组件已停止。')); }
-  child?.kill();
-}
-
-async function startGrab() {
-  if (grabProcess || process.platform !== 'win32') return;
-  const child = spawn(path.join(__dirname, '..', 'assets', 'Quanwen.ScreenGrab.exe'), [String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-  grabProcess = child;
-  let pending = Buffer.alloc(0);
-  let settle;
-  const ready = new Promise((resolve, reject) => { settle = { resolve, reject }; });
-  const timeout = setTimeout(() => { stopGrab(); settle.reject(new Error('截屏组件初始化超时。')); }, 5000);
-  const failJob = (message) => { if (grabJob) { clearTimeout(grabJob.timer); const job = grabJob; grabJob = null; job.reject(new Error(message)); } };
-  child.stdout.on('data', (chunk) => {
-    pending = Buffer.concat([pending, chunk]);
-    for (;;) {
-      if (grabJob && grabJob.bytes != null) {
-        if (pending.length < grabJob.bytes) break;
-        const data = Buffer.from(pending.subarray(0, grabJob.bytes));
-        pending = pending.subarray(grabJob.bytes);
-        const job = grabJob; grabJob = null; clearTimeout(job.timer);
-        job.resolve(data);
-        continue;
-      }
-      const index = pending.indexOf(10);
-      if (index < 0) break;
-      const line = pending.subarray(0, index).toString('utf8').trim();
-      pending = pending.subarray(index + 1);
-      if (line === 'ready') { grabReady = true; clearTimeout(timeout); settle.resolve(); }
-      else if (line.startsWith('ok ') && grabJob) {
-        const bytes = Number(line.slice(3));
-        if (!Number.isInteger(bytes) || bytes < 1 || bytes > 64 * 1024 * 1024) { stopGrab(); failJob('截屏数据无效。'); }
-        else grabJob.bytes = bytes;
-      } else if (line.startsWith('error:')) { clearTimeout(timeout); settle.reject(new Error('截屏组件启动失败。')); failJob('截屏失败。'); }
-    }
-  });
-  child.on('error', () => { clearTimeout(timeout); settle.reject(new Error('截屏组件不可用。')); stopGrab(); });
-  child.on('exit', () => {
-    clearTimeout(timeout);
-    if (grabProcess === child) { grabProcess = null; grabReady = false; }
-    settle.reject(new Error('截屏组件已退出。'));
-    failJob('截屏组件已退出。');
-  });
-  await ready;
-}
-
-async function grabScreen(display) {
-  if (!grabProcess) startGrab().catch(() => {});
-  if (!grabReady || !grabProcess || grabJob) return null;
+// 把显示器的 DIP 区域换算成物理像素。多显示器缩放比例不同时，
+// 副屏的物理原点 ≠ DIP 原点 × 缩放，必须用系统换算，否则会截歪。
+function physicalBounds(display) {
+  if (process.platform === 'win32' && typeof screen.dipToScreenRect === 'function') {
+    const rect = screen.dipToScreenRect(null, display.bounds);
+    return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
+  }
   const scale = display.scaleFactor;
-  const command = `grab ${Math.round(display.bounds.x * scale)} ${Math.round(display.bounds.y * scale)} ${Math.round(display.size.width * scale)} ${Math.round(display.size.height * scale)} 90\n`;
-  const job = {};
-  const result = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
-  job.timer = setTimeout(() => { if (grabJob === job) { grabJob = null; stopGrab(); } reject(new Error('截屏超时。')); }, 3000);
-  grabJob = job;
-  try { grabProcess.stdin.write(command); return await result; }
-  catch { return null; }
-  finally { if (grabJob === job) { clearTimeout(job.timer); grabJob = null; } }
+  return { x: Math.round(display.bounds.x * scale), y: Math.round(display.bounds.y * scale), width: Math.round(display.size.width * scale), height: Math.round(display.size.height * scale) };
 }
 
 function ensureOverlay(display) {
@@ -212,14 +167,15 @@ async function beginCapture(holdDevice = null) {
     if (capture !== state) return;
     if (state.holdDevice && state.released) { cancelCapture(); return; }
     // 原生 GDI 截屏为毫秒级；desktopCapturer 在 Windows 上约需数百毫秒，仅作兜底。
-    const jpeg = await grabScreen(display);
+    const pixels = physicalBounds(display);
+    const jpeg = await grabber.grab(pixels, 90);
     if (capture !== state) return;
     if (jpeg) {
       const decoded = nativeImage.createFromBuffer(jpeg);
       if (!decoded.isEmpty()) { state.image = decoded; state.dataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`; }
     }
     if (!state.image) {
-      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) } });
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: pixels.width, height: pixels.height } });
       if (capture !== state) return;
       const source = sources.find((item) => item.display_id === String(display.id));
       if (!source || source.thumbnail.isEmpty()) throw new Error('无法读取这块屏幕，请检查系统屏幕录制权限。');
@@ -260,13 +216,17 @@ function finishCapture(bounds) {
   const sx = size.width / display.size.width, sy = size.height / display.size.height;
   let cropped = image.crop({ x: Math.floor(x * sx), y: Math.floor(y * sy), width: Math.max(1, Math.floor(width * sx)), height: Math.max(1, Math.floor(height * sy)) });
   const cropSize = cropped.getSize();
-  if (Math.max(cropSize.width, cropSize.height) > 2200) cropped = cropped.resize(cropSize.width > cropSize.height ? { width: 2200 } : { height: 2200 });
-  chatImage = { dataUrl: cropped.toDataURL(), width: cropped.getSize().width, height: cropped.getSize().height };
+  const maxEdge = rules.image.maxEdge;
+  if (Math.max(cropSize.width, cropSize.height) > maxEdge) cropped = cropped.resize({ ...(cropSize.width > cropSize.height ? { width: maxEdge } : { height: maxEdge }), quality: 'best' });
+  // JPEG 体积通常只有 PNG 的 1/4～1/10，上传更快、更省 token，对文字截图的可读性影响很小。
+  const jpeg = cropped.toJPEG(rules.image.jpegQuality);
+  const finalSize = cropped.getSize();
+  chatImage = { dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`, width: finalSize.width, height: finalSize.height };
   chatMessages = []; chatVersion++;
   capture = null;
   endOverlay();
   const area = display.workArea;
-  const winWidth = Math.min(440, area.width), winHeight = Math.min(680, area.height);
+  const winWidth = Math.min(460, area.width), winHeight = Math.min(700, area.height);
   const targetX = display.bounds.x + x + width + 14;
   const leftX = display.bounds.x + x - winWidth - 14;
   const px = targetX + winWidth <= area.x + area.width ? targetX : leftX >= area.x ? leftX : area.x + area.width - winWidth;
@@ -285,6 +245,82 @@ function finishCapture(bounds) {
 
 function chatState() { return { image: chatImage, messages: chatMessages, version: chatVersion, settings: publicSettings() }; }
 
+async function saveSettings(input) {
+  if (!input || typeof input !== 'object') throw new Error('配置无效。');
+  // 外观由 appearance:save 负责；这里始终沿用最新的字号与主题，避免旧页面数据把它们覆盖回去。
+  const next = {
+    ...validateInputSettings(input), baseUrl: '', model: '', provider: 'custom', protocol: 'openai',
+    fontSize: settings.fontSize, theme: settings.theme,
+    ...normalizePreferences({ systemPrompt: input.systemPrompt ?? settings.systemPrompt, answerLanguage: input.answerLanguage ?? settings.answerLanguage }),
+  };
+  if (input.baseUrl || input.model || input.apiKey) Object.assign(next, normalizeConfig(input));
+  let nextKey = encryptedKey;
+  if (input.clearKey) nextKey = '';
+  if (input.apiKey) {
+    if (typeof input.apiKey !== 'string' || !input.apiKey.trim() || input.apiKey.length > 4096 || /[\r\n]/.test(input.apiKey)) throw new Error('API Key 格式不正确。');
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('系统加密不可用，无法安全保存 API Key。');
+    nextKey = safeStorage.encryptString(input.apiKey.trim()).toString('base64');
+  }
+  if (nextKey && (!next.baseUrl || !next.model)) throw new Error('请填写 API 地址和模型名称，或移除已存密钥。');
+  if (encryptedKey && !input.apiKey && !input.clearKey && next.baseUrl && new URL(next.baseUrl).origin !== new URL(settings.baseUrl).origin) throw new Error('API 服务地址已更换，请填写对应服务的 API Key，或移除已存密钥后保存。');
+  const old = settings;
+  try {
+    await startInput(next);
+    await configStore().write({ ...next, encryptedKey: nextKey });
+  } catch (error) { await startInput(old).catch(() => {}); throw error; }
+  settings = next; encryptedKey = nextKey; startupNotice = '';
+  broadcastSettings();
+  return publicSettings();
+}
+
+async function saveAppearance(input) {
+  if (!input || typeof input !== 'object') throw new Error('外观设置无效。');
+  const next = { ...settings, fontSize: clampFontSize(input.fontSize ?? settings.fontSize, settings.fontSize), theme: validTheme(input.theme ?? settings.theme, settings.theme) };
+  await configStore().write({ ...next, encryptedKey });
+  settings = next;
+  broadcastSettings();
+  return publicSettings();
+}
+
+async function sendChat(payload) {
+  if (request) throw new Error('请等待当前回答结束。');
+  if (!chatImage) throw new Error('请先圈选一块屏幕区域。');
+  if (typeof payload?.text !== 'string' || !payload.text.trim() || payload.text.length > rules.questionMax) throw new Error(`请输入不超过 ${rules.questionMax} 字的问题。`);
+  if (!encryptedKey || !settings.baseUrl || !settings.model) throw new Error('请先在设置中填写 API 地址、Key 和支持图片的模型。');
+  if (chatMessages.length >= rules.conversationMax) throw new Error('当前对话过长，请清空对话后继续。');
+  let image = chatImage.dataUrl;
+  if (!chatMessages.length && payload.image) {
+    if (typeof payload.image !== 'string' || payload.image.length > MAX_IMAGE_PAYLOAD || !IMAGE_PAYLOAD.test(payload.image)) throw new Error('标注图片无效或过大。');
+    image = payload.image;
+  }
+  const user = { role: 'user', content: chatMessages.length ? payload.text.trim() : [{ type: 'text', text: payload.text.trim() }, { type: 'image_url', image_url: { url: image } }] };
+  const controller = new AbortController();
+  const active = { controller, version: chatVersion }; request = active;
+  // 空闲超时：只要还在持续输出就不打断；另设总时长上限兜底。
+  const idleReason = new Error('idle-timeout');
+  const totalReason = new Error('total-timeout');
+  let idleTimer = null;
+  const touch = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => controller.abort(idleReason), rules.request.idleTimeoutMs); };
+  const totalTimer = setTimeout(() => controller.abort(totalReason), rules.request.totalTimeoutMs);
+  touch();
+  let answer = '';
+  try {
+    const apiKey = safeStorage.decryptString(Buffer.from(encryptedKey, 'base64'));
+    await streamChat({
+      config: settings, apiKey, messages: [...chatMessages, user], system: buildSystemPrompt(settings), signal: controller.signal,
+      onDelta: (text) => { touch(); answer += text; send(chatWindow, 'chat:delta', { text, version: active.version }); },
+    });
+    chatMessages.push(user, { role: 'assistant', content: answer });
+    return { text: answer };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      if (answer) chatMessages.push(user, { role: 'assistant', content: answer });
+      return { text: answer, stopped: true, timedOut: [idleReason, totalReason].includes(controller.signal.reason) };
+    }
+    throw error;
+  } finally { clearTimeout(idleTimer); clearTimeout(totalTimer); if (request === active) request = null; }
+}
+
 function registerIPC() {
   const bind = (name, allowed, callback) => ipcMain.handle(name, async (event, payload) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -294,77 +330,18 @@ function registerIPC() {
   });
   const all = () => [mainWindow, chatWindow, overlayWindow].filter(Boolean);
   bind('settings:get', all, () => publicSettings());
-  bind('settings:save', () => [mainWindow], async (input) => {
-    if (!input || typeof input !== 'object') throw new Error('配置无效。');
-    const next = { ...validateInputSettings(input), baseUrl: '', model: '', provider: 'custom', protocol: 'openai', fontSize: clampFontSize(input.fontSize ?? settings.fontSize), theme: validTheme(input.theme ?? settings.theme) };
-    if (input.baseUrl || input.model || input.apiKey) Object.assign(next, normalizeConfig(input));
-    let nextKey = encryptedKey;
-    if (input.clearKey) nextKey = '';
-    if (input.apiKey) {
-      if (typeof input.apiKey !== 'string' || !input.apiKey.trim() || input.apiKey.length > 4096 || /[\r\n]/.test(input.apiKey)) throw new Error('API Key 格式不正确。');
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('系统加密不可用，无法安全保存 API Key。');
-      nextKey = safeStorage.encryptString(input.apiKey.trim()).toString('base64');
-    }
-    if (nextKey && (!next.baseUrl || !next.model)) throw new Error('请填写 API 地址和模型名称，或移除已存密钥。');
-    if (encryptedKey && !input.apiKey && !input.clearKey && next.baseUrl && new URL(next.baseUrl).origin !== new URL(settings.baseUrl).origin) throw new Error('API 服务地址已更换，请填写对应服务的 API Key，或移除已存密钥后保存。');
-    const old = settings;
-    try {
-      await startInput(next);
-      await fs.mkdir(app.getPath('userData'), { recursive: true });
-      await fs.writeFile(`${configPath()}.tmp`, JSON.stringify({ ...next, encryptedKey: nextKey }), { mode: 0o600 });
-      await fs.rename(`${configPath()}.tmp`, configPath());
-    } catch (error) { await startInput(old).catch(() => {}); throw error; }
-    settings = next; encryptedKey = nextKey; startupNotice = '';
-    send(mainWindow, 'settings:changed', publicSettings()); send(chatWindow, 'settings:changed', publicSettings());
-    return publicSettings();
-  });
-  bind('appearance:save', all, async (input) => {
-    if (!input || typeof input !== 'object') throw new Error('外观设置无效。');
-    const next = { ...settings, fontSize: clampFontSize(input.fontSize ?? settings.fontSize), theme: validTheme(input.theme ?? settings.theme) };
-    await fs.mkdir(app.getPath('userData'), { recursive: true });
-    await fs.writeFile(`${configPath()}.tmp`, JSON.stringify({ ...next, encryptedKey }), { mode: 0o600 });
-    await fs.rename(`${configPath()}.tmp`, configPath());
-    settings = next;
-    for (const win of all()) send(win, 'settings:changed', publicSettings());
-    return publicSettings();
-  });
+  // 两类保存共用同一把锁：读取最新状态、写盘、更新内存整体串行，互不覆盖。
+  bind('settings:save', () => [mainWindow], (input) => configStore().exclusive(() => saveSettings(input)));
+  bind('appearance:save', all, (input) => configStore().exclusive(() => saveAppearance(input)));
   bind('capture:start', () => [mainWindow, chatWindow], () => beginCapture());
   bind('capture:cancel', () => [overlayWindow], () => cancelCapture());
   bind('capture:get', () => [overlayWindow], () => capture?.image ? { dataUrl: capture.dataUrl, width: capture.display.size.width, height: capture.display.size.height, hold: Boolean(capture.holdDevice), released: capture.released, session: capture.session } : null);
   bind('capture:finish', () => [overlayWindow], (bounds) => finishCapture(bounds));
   bind('chat:get', () => [chatWindow], () => chatState());
   bind('chat:clear', () => [chatWindow], () => { if (request) throw new Error('请先停止回答。'); chatMessages = []; chatVersion++; return chatState(); });
-  bind('chat:send', () => [chatWindow], async (payload) => {
-    if (request) throw new Error('请等待当前回答结束。');
-    if (!chatImage) throw new Error('请先圈选一块屏幕区域。');
-    if (typeof payload?.text !== 'string' || !payload.text.trim() || payload.text.length > 16000) throw new Error('请输入不超过 16000 字的问题。');
-    if (!encryptedKey || !settings.baseUrl || !settings.model) throw new Error('请先在设置中填写 API 地址、Key 和支持图片的模型。');
-    if (chatMessages.length >= 38) throw new Error('当前对话过长，请清空对话后继续。');
-    let image = chatImage.dataUrl;
-    if (!chatMessages.length && payload.image) {
-      if (typeof payload.image !== 'string' || payload.image.length > 12 * 1024 * 1024 || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(payload.image)) throw new Error('标注图片无效或过大。');
-      image = payload.image;
-    }
-    const user = { role: 'user', content: chatMessages.length ? payload.text.trim() : [{ type: 'text', text: payload.text.trim() }, { type: 'image_url', image_url: { url: image } }] };
-    const controller = new AbortController();
-    const active = { controller, version: chatVersion }; request = active;
-    const timeout = setTimeout(() => controller.abort(new Error('请求超时，请重试。')), 120000);
-    let answer = '';
-    try {
-      const apiKey = safeStorage.decryptString(Buffer.from(encryptedKey, 'base64'));
-      await streamChat({ config: settings, apiKey, messages: [...chatMessages, user], signal: controller.signal, onDelta: (text) => { answer += text; send(chatWindow, 'chat:delta', { text, version: active.version }); } });
-      chatMessages.push(user, { role: 'assistant', content: answer });
-      return { text: answer };
-    } catch (error) {
-      if (controller.signal.aborted) {
-        if (answer) chatMessages.push(user, { role: 'assistant', content: answer });
-        return { text: answer, stopped: true, timedOut: Boolean(controller.signal.reason?.message === '请求超时，请重试。') };
-      }
-      throw error;
-    } finally { clearTimeout(timeout); if (request === active) request = null; }
-  });
+  bind('chat:send', () => [chatWindow], (payload) => sendChat(payload));
   bind('chat:cancel', () => [chatWindow], () => request?.controller.abort());
-  bind('window:settings', () => [chatWindow, mainWindow], (tab) => showMain(['home', 'api', 'input'].includes(tab) ? tab : 'api'));
+  bind('window:settings', () => [chatWindow, mainWindow], (tab) => showMain(['home', 'api', 'input', 'appearance'].includes(tab) ? tab : 'api'));
   bind('window:close', all, (_payload, win) => { if (win === overlayWindow) cancelCapture(); else win.close(); });
   bind('window:minimize', () => [mainWindow, chatWindow], (_payload, win) => win.minimize());
   bind('window:pin', () => [chatWindow], (pinned, win) => { if (typeof pinned !== 'boolean') throw new Error('置顶选项无效。'); win.setAlwaysOnTop(pinned); return pinned; });
@@ -376,26 +353,32 @@ function registerIPC() {
   });
 }
 
+function trayIcon() {
+  const pixels = Buffer.alloc(32 * 32 * 4);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+    const distance = Math.hypot(x - 15.5, y - 15.5);
+    const index = (y * 32 + x) * 4;
+    // createFromBitmap 使用 BGRA 顺序：底色陶土橙 #C96442，圆环米白。
+    if (distance < 15) { const ring = distance > 7 && distance < 10; pixels[index] = ring ? 238 : 66; pixels[index + 1] = ring ? 243 : 100; pixels[index + 2] = ring ? 245 : 201; pixels[index + 3] = 255; }
+  }
+  return nativeImage.createFromBitmap(pixels, { width: 32, height: 32 });
+}
+
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => showMain());
   app.whenReady().then(async () => {
     await readSettings(); registerIPC();
-    const pixels = Buffer.alloc(32 * 32 * 4);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const distance = Math.hypot(x - 15.5, y - 15.5);
-      const index = (y * 32 + x) * 4;
-      if (distance < 15) { const ring = distance > 7 && distance < 10; pixels[index] = ring ? 226 : 26; pixels[index + 1] = ring ? 239 : 107; pixels[index + 2] = ring ? 230 : 74; pixels[index + 3] = 255; }
-    }
-    tray = new Tray(nativeImage.createFromBitmap(pixels, { width: 32, height: 32 }));
+    tray = new Tray(trayIcon());
     tray.setToolTip('圈问 · 圈一下，接着问');
     tray.setContextMenu(Menu.buildFromTemplate([{ label: '圈选屏幕', click: () => beginCapture().catch((error) => notify(error.message)) }, { label: '打开圈问', click: () => showMain() }, { label: '快捷方式设置', click: () => showMain('input') }, { type: 'separator' }, { label: '退出圈问', click: () => app.quit() }]));
     tray.on('double-click', () => showMain());
+    nativeTheme.on('updated', () => { if (settings.theme === 'system') broadcastSettings(); });
     await startInput(settings).catch((error) => { startupNotice = error.message; });
-    await startGrab().catch(() => {});
+    await grabber.start().catch(() => {});
     showMain();
   });
-  app.on('before-quit', () => { quitting = true; request?.controller.abort(); inputProcess?.kill(); stopGrab(); });
+  app.on('before-quit', () => { quitting = true; request?.controller.abort(); inputProcess?.kill(); grabber.stop(); });
   app.on('window-all-closed', () => {});
   app.on('activate', () => showMain());
 }

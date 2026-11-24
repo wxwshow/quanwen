@@ -15,9 +15,13 @@
 ## 功能
 
 - **圈选即问**：全局快捷键或鼠标侧键唤起圈选；选区旁自动弹出对话窗；画笔 / 箭头标注与撤销；流式回答、停止、追问、复制、清空。
+- **排版清晰的回答**：Markdown 渲染（标题、列表、表格、引用、代码块一键复制）；流式输出按帧合并，往上翻阅时不会被拽回底部。
+- **回答偏好**：可设置回答语言与自定义提示词（System Prompt），四种接口格式各自按规范传递。
 - **触发方式可定制**：键盘与侧键各自支持「按一下 / 按住」；快捷键可录制任意组合键或 F1–F24，自动避开 Windows 系统快捷键；侧键可选后退 / 前进键。
 - **自带模型（BYOK）**：OpenAI Chat Completions、阿里云 DashScope 原生、Anthropic Messages、OpenAI Responses 四种接口格式；9 个国内服务商预设 + 自定义网关；全部流式输出。
 - **快**：常驻原生 GDI 截屏组件 + 圈选窗口复用，实测冷启动约 150ms、热启动约 110ms 即可圈画；组件缺失或失败时自动回退 Electron desktopCapturer。
+- **Claude 风格界面**：暖米白 / 暖深灰配色、陶土橙强调色、衬线标题与正文、圆角浮起输入框。
+- **省流量**：选区以 JPEG 发送、最长边 2048px，只有画了标注才重新导出，体积通常只有 PNG 的几分之一。
 - **可读性**：浅色 / 深色 / 跟随系统三主题；全局字号 14–22px 实时调节（外观页滑杆 + 对话窗 A− / A＋），三窗口同步并持久化。
 - **隐私**：API Key 经系统 safeStorage 加密后仅存本机；截图与对话只留在内存；只向你填写的地址发送选区裁剪图与问题文本；浏览器预览模式不保存任何 Key。
 
@@ -28,6 +32,12 @@
 ```bash
 npm install
 npm start          # 构建并启动桌面版；也可直接双击「启动圈问.cmd」
+```
+
+免安装便携版（复用已安装的 Electron 运行时，不额外下载依赖）：
+
+```bash
+npm run pack       # 生成 release/Quanwen-<版本>-win-x64/，双击 Quanwen.exe 即可运行
 ```
 
 浏览器交互预览（演示画面，不读真实桌面、不调真实 API）：
@@ -57,7 +67,7 @@ npm run preview    # http://127.0.0.1:5173
 ## 测试
 
 ```bash
-npm test             # 57 项单元测试：协议转换、快捷键解析、输入校验等
+npm test             # 单元测试：协议转换、系统提示词、快捷键解析、输入校验、配置串行写入等
 npm run test:ui      # 8 项 Playwright UI 用例（Edge）
 npm run test:desktop # 原生 Electron 全流程冒烟：加密存 Key、跨域换 Key 防护、四协议本机模拟、圈选计时、外观持久化
 ```
@@ -66,12 +76,21 @@ npm run test:desktop # 原生 Electron 全流程冒烟：加密存 Key、跨域�
 
 ```
 electron/            主进程（CJS）：窗口、全局键鼠钩子、截屏组件管理、四协议流式请求
+  main.cjs           窗口、IPC、圈选与对话流程
+  api.cjs            四协议请求构造与流式解析
+  settings.cjs       设置校验、回答偏好与系统提示词
+  config-store.cjs   配置文件串行、原子写入
+  screen-grab.cjs    常驻截屏组件的进程管理
   MouseHook.cs       原生全局键鼠钩子源码
   ScreenGrab.cs      常驻 GDI 截屏组件源码
   build-mouse-hook.cjs  用系统 csc 增量编译上述组件
 src/                 渲染层：开始页 / 设置 / 圈选 / 对话，原生 ESM + CSS 变量双主题
   providers.json     服务商预设与接口格式定义
-  appearance.js      主题与字号的钳制、解析、实时应用
+  rules.json         主进程与渲染层共用的规则（字号、主题、图片、超时、长度上限）
+  markdown.js        安全的轻量 Markdown 渲染
+  ui.js              各窗口共用的提示条、窗口按钮、复制
+  appearance.js      主题与字号的实时应用
+scripts/pack-portable.cjs  免安装便携版打包
 tests/               单元、Playwright UI、原生桌面冒烟
 ```
 

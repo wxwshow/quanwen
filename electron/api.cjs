@@ -1,11 +1,19 @@
 'use strict';
 
 const { protocols, providers } = require('../src/providers.json');
+const rules = require('../src/rules.json');
 
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_IMAGE_LENGTH = 12 * 1024 * 1024;
-const IMAGE_PREFIX = 'data:image/png;base64,';
+const MAX_SYSTEM_LENGTH = rules.systemPromptMax + 200;
+// 截图默认以 JPEG 发送（体积远小于 PNG）；PNG / WebP 仍然兼容。
+const IMAGE_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,/;
+
+function splitDataUrl(url) {
+  const match = IMAGE_DATA_URL.exec(url);
+  return { mediaType: match[1], data: url.slice(match[0].length) };
+}
 
 class ApiError extends Error {}
 
@@ -112,10 +120,10 @@ function validateMessages(input) {
         imageCount += 1;
         if (imageCount > 4) throw new ApiError('一次对话最多包含 4 张图片。');
         const url = isRecord(part.image_url) ? part.image_url.url : undefined;
-        if (typeof url !== 'string' || url.length > MAX_IMAGE_LENGTH || !url.startsWith(IMAGE_PREFIX)) {
-          throw new ApiError('图片必须是 PNG Base64 数据地址，且每张图片字符串不能超过 12 MiB。');
+        if (typeof url !== 'string' || url.length > MAX_IMAGE_LENGTH || !IMAGE_DATA_URL.test(url)) {
+          throw new ApiError('图片必须是 PNG、JPEG 或 WebP 的 Base64 数据地址，且每张图片字符串不能超过 12 MiB。');
         }
-        const encoded = url.slice(IMAGE_PREFIX.length);
+        const encoded = splitDataUrl(url).data;
         if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) ||
             Buffer.from(encoded, 'base64').toString('base64') !== encoded) {
           throw new ApiError('图片 Base64 数据无效。');
@@ -130,7 +138,7 @@ function validateMessages(input) {
   return result;
 }
 
-function buildRequest(config, messages, apiKey) {
+function buildRequest(config, messages, apiKey, system = '') {
   const { model, protocol, provider } = config;
   const preset = providers.find((entry) => entry.id === provider);
   // Only packaged preset data is trusted; never forward arbitrary config options.
@@ -146,21 +154,25 @@ function buildRequest(config, messages, apiKey) {
   let body;
   if (protocol === 'dashscope') {
     headers['X-DashScope-SSE'] = 'enable';
+    const converted = messages.map(({ role, content }) => ({
+      role,
+      content: parts(content).map((part) => part.type === 'text' ? { text: part.text } : { image: part.image_url.url }),
+    }));
     body = {
       model,
-      input: { messages: messages.map(({ role, content }) => ({
-        role,
-        content: parts(content).map((part) => part.type === 'text' ? { text: part.text } : { image: part.image_url.url }),
-      })) },
+      input: { messages: system ? [{ role: 'system', content: [{ text: system }] }, ...converted] : converted },
       parameters: { incremental_output: true, ...fixedOptions },
     };
   } else if (protocol === 'anthropic') {
     body = {
-      model, max_tokens: 4096, stream: true,
+      model, max_tokens: rules.anthropicMaxTokens, stream: true,
+      ...(system ? { system } : {}),
       messages: messages.map(({ role, content }) => ({
         role,
-        content: typeof content === 'string' ? content : content.map((part) => part.type === 'text' ? part : {
-          type: 'image', source: { type: 'base64', media_type: 'image/png', data: part.image_url.url.slice(IMAGE_PREFIX.length) },
+        content: typeof content === 'string' ? content : content.map((part) => {
+          if (part.type === 'text') return part;
+          const { mediaType, data } = splitDataUrl(part.image_url.url);
+          return { type: 'image', source: { type: 'base64', media_type: mediaType, data } };
         }),
       })),
       ...fixedOptions,
@@ -168,6 +180,7 @@ function buildRequest(config, messages, apiKey) {
   } else if (protocol === 'responses') {
     body = {
       model, stream: true, store: false,
+      ...(system ? { instructions: system } : {}),
       input: messages.map(({ role, content }) => ({
         role,
         content: role === 'assistant' ? content : parts(content).map((part) => part.type === 'text' ? {
@@ -177,7 +190,7 @@ function buildRequest(config, messages, apiKey) {
       ...fixedOptions,
     };
   } else {
-    body = { model, messages, stream: true, ...fixedOptions };
+    body = { model, messages: system ? [{ role: 'system', content: system }, ...messages] : messages, stream: true, ...fixedOptions };
   }
   return { headers, body: JSON.stringify(body) };
 }
@@ -449,6 +462,10 @@ async function streamChat(options) {
     const apiKey = options.apiKey.trim();
     const onDelta = options.onDelta;
     if (onDelta !== undefined && typeof onDelta !== 'function') throw new ApiError('文本回调必须是函数。');
+    if (options.system !== undefined && (typeof options.system !== 'string' || options.system.length > MAX_SYSTEM_LENGTH)) {
+      throw new ApiError('自定义提示词无效或过长。');
+    }
+    const system = (options.system || '').trim();
     if (options.signal != null && !(options.signal instanceof AbortSignal)) throw new ApiError('取消信号无效。');
     signal = options.signal;
     checkAbort(signal);
@@ -458,7 +475,7 @@ async function streamChat(options) {
     const response = await globalThis.fetch(getRequestEndpoint(config.baseUrl, config.protocol), {
       method: 'POST',
       redirect: 'error',
-      ...buildRequest(config, messages, apiKey),
+      ...buildRequest(config, messages, apiKey, system),
       signal: controller.signal,
     });
     checkAbort(signal);

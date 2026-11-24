@@ -1,6 +1,7 @@
 import { providers, protocols } from './providers.json';
+import { rules, clampFontSize, validTheme, validLanguage } from './rules.js';
 
-const DEFAULTS = { baseUrl: '', model: '', provider: 'custom', protocol: 'openai', hasKey: false, shortcut: 'Control+Shift+Space', keyboardMode: 'tap', mouseButton: 'none', mouseMode: 'hold', fontSize: 16, theme: 'light', native: false, inputReady: false };
+const DEFAULTS = { baseUrl: '', model: '', provider: 'custom', protocol: 'openai', hasKey: false, shortcut: 'Control+Shift+Space', keyboardMode: 'tap', mouseButton: 'none', mouseMode: 'hold', fontSize: rules.fontSize.default, theme: 'light', systemPrompt: '', answerLanguage: 'auto', native: false, inputReady: false };
 let demoSettings = { ...DEFAULTS, ...JSON.parse(sessionStorage.getItem('quanwen-preview-settings') || '{}') };
 const listeners = new Map();
 const on = (name, callback) => {
@@ -35,18 +36,20 @@ const preview = {
       if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new Error('远程 API 请使用 HTTPS；本机服务可以使用 HTTP。');
     }
     if (!protocols.some((item) => item.id === input.protocol) || !providers.some((item) => item.id === input.provider)) throw new Error('请选择支持的服务商和接口格式。');
-    const { apiKey, clearKey, ...safe } = input;
+    const systemPrompt = typeof input.systemPrompt === 'string' ? input.systemPrompt.trim() : demoSettings.systemPrompt;
+    if (systemPrompt.length > rules.systemPromptMax) throw new Error(`自定义提示词不能超过 ${rules.systemPromptMax} 个字符。`);
+    // 外观由 saveAppearance 单独负责，这里不接收可能过期的字号与主题。
+    const { apiKey, clearKey, fontSize: _fontSize, theme: _theme, ...safe } = input;
     if (demoSettings.hasKey && !apiKey && !clearKey && input.baseUrl && new URL(input.baseUrl).origin !== new URL(demoSettings.baseUrl).origin) throw new Error('API 服务地址已更换，请填写对应服务的 API Key，或移除已存密钥后保存。');
     if (demoSettings.hasKey && !clearKey && (!input.baseUrl || !input.model)) throw new Error('请填写 API 地址和模型名称，或移除已存密钥。');
-    demoSettings = { ...demoSettings, ...safe, hasKey: Boolean(apiKey || (!clearKey && demoSettings.hasKey)) };
+    demoSettings = { ...demoSettings, ...safe, systemPrompt, answerLanguage: validLanguage(input.answerLanguage ?? demoSettings.answerLanguage), hasKey: Boolean(apiKey || (!clearKey && demoSettings.hasKey)) };
     sessionStorage.setItem('quanwen-preview-settings', JSON.stringify(demoSettings));
     emit('settings', demoSettings);
     return demoSettings;
   },
   saveAppearance: async (input) => {
-    const size = Math.round(Number(input?.fontSize));
-    const fontSize = Number.isFinite(size) ? Math.min(22, Math.max(14, size)) : demoSettings.fontSize;
-    const theme = ['light', 'dark', 'system'].includes(input?.theme) ? input.theme : demoSettings.theme;
+    const fontSize = clampFontSize(input?.fontSize, demoSettings.fontSize);
+    const theme = validTheme(input?.theme, demoSettings.theme);
     demoSettings = { ...demoSettings, fontSize, theme };
     sessionStorage.setItem('quanwen-preview-settings', JSON.stringify(demoSettings));
     emit('settings', demoSettings);
@@ -59,13 +62,13 @@ const preview = {
     const image = new Image(); image.src = sessionStorage.getItem('quanwen-preview-screen') || demoScreen(); await image.decode();
     const canvas = document.createElement('canvas'); canvas.width = bounds.width; canvas.height = bounds.height;
     canvas.getContext('2d').drawImage(image, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height);
-    sessionStorage.setItem('quanwen-preview-image', JSON.stringify({ dataUrl: canvas.toDataURL(), width: canvas.width, height: canvas.height }));
+    sessionStorage.setItem('quanwen-preview-image', JSON.stringify({ dataUrl: canvas.toDataURL('image/jpeg', rules.image.jpegQuality / 100), width: canvas.width, height: canvas.height }));
     sessionStorage.removeItem('quanwen-preview-messages'); location.search = '?view=chat';
   },
   getChat: async () => ({ image: JSON.parse(sessionStorage.getItem('quanwen-preview-image') || 'null'), messages: JSON.parse(sessionStorage.getItem('quanwen-preview-messages') || '[]'), version: 1, settings: demoSettings }),
   sendChat: async ({ text }) => {
     stopped = false;
-    const response = '这是圈问的交互预览，不会调用真实 API。\n\n在 Windows 桌面版中，你可以圈选任意软件里的内容，添加画笔或箭头标注，再直接向自己配置的视觉模型提问。回答会像这样出现在选区旁边，你也可以继续追问。';
+    const response = '这是圈问的交互预览，**不会调用真实 API**。\n\n在 Windows 桌面版中，你可以：\n\n- 圈选任意软件里的内容\n- 添加画笔或箭头标注\n- 直接向自己配置的视觉模型提问\n\n回答会像这样出现在选区旁边，支持 `Markdown` 排版，你也可以继续追问。';
     let answer = '';
     for (let i = 0; i < response.length; i += 3) {
       if (stopped) break;
