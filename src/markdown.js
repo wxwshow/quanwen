@@ -53,8 +53,33 @@ function renderList(items) {
   return html;
 }
 
+// 流式输出或中途停止时，最后一段常常只有半个强调标记（如“预览，**”或“**不会调用”）。
+// 去掉末尾孤立的标记，并为尚未闭合的强调临时补上闭合，避免把 ** 原样显示出来。
+function balanceTail(text) {
+  const fenceCount = (text.match(/^\s*(```|~~~)/gm) || []).length;
+  if (fenceCount % 2 === 1) return text; // 代码块尚未结束，交给代码块逻辑处理
+  // 行内强调按行解析，所以只需修正最后一行。
+  const start = text.lastIndexOf('\n') + 1;
+  const head = text.slice(0, start);
+  let tail = text.slice(start);
+  if (FENCE.test(tail) || HR.test(tail)) return text;
+  const count = (marker) => (tail.match(new RegExp(marker.replace(/[*~]/g, '\\$&'), 'g')) || []).length;
+  for (const marker of ['**', '__', '~~']) {
+    if (count(marker) % 2 === 0) continue;
+    const trimmed = tail.replace(/\s+$/, '');
+    if (trimmed.endsWith(marker)) tail = trimmed.slice(0, -marker.length);
+    else tail = `${trimmed}${marker}`;
+  }
+  const ticks = (tail.match(/`/g) || []).length;
+  if (ticks % 2 === 1) {
+    const trimmed = tail.replace(/\s+$/, '');
+    tail = trimmed.endsWith('`') ? trimmed.slice(0, -1) : `${trimmed}\``;
+  }
+  return head + tail;
+}
+
 export function renderMarkdown(source) {
-  const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const lines = balanceTail(String(source ?? '').replace(/\r\n?/g, '\n')).split('\n');
   const out = [];
   let paragraph = [];
   const flush = () => { if (paragraph.length) { out.push(`<p>${paragraph.map(inline).join('<br>')}</p>`); paragraph = []; } };

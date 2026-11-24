@@ -326,7 +326,10 @@ body{background:var(--bg)}
 /* 侧栏与标题栏 */
 .sidebar{background:var(--bg-side);border-right:1px solid var(--line)}
 .brand-icon{background:var(--brand);border-radius:12px;box-shadow:none}
-.brand strong{font-size:1.5rem}
+.brand strong{font-size:min(1.5rem,26px);white-space:nowrap}
+/* 侧栏宽度固定，品牌区不随全局字号无限放大，避免大字号时“圈问”竖排换行 */
+.brand>div{min-width:0}
+.brand small{font-size:min(.75rem,13px);white-space:nowrap}
 .version{border-color:var(--line-2);border-radius:999px;padding:1px 7px;font-family:"Segoe UI",sans-serif}
 .nav-label{letter-spacing:.5px;text-transform:none}
 .nav-item{border-radius:10px;padding:10px 13px;margin-bottom:3px}
@@ -368,6 +371,8 @@ kbd{background:var(--surface);border-color:var(--line-2);border-radius:6px;box-s
 .setting-symbol{background:var(--surface-2);border:1px solid var(--line);color:var(--brand);border-radius:10px}
 .settings-card input:not([type=radio]):not([type=range]),.settings-card select,.settings-card textarea{border-radius:10px;border:1px solid var(--line-2);background:var(--surface);color:var(--ink)}
 .settings-card textarea{width:100%;resize:vertical;min-height:96px;max-height:320px;font-size:.9375rem;line-height:1.7;padding:11px 12px;outline:none;transition:border-color .15s,box-shadow .15s}
+/* 下拉框不用固定高度，否则内边距会把文字上下裁掉 */
+.settings-card select,.api-card select{height:auto;min-height:2.625rem;padding-top:.5rem;padding-bottom:.5rem;line-height:1.5}
 .settings-card input:focus,.settings-card select:focus,.settings-card textarea:focus{border-color:var(--focus);box-shadow:0 0 0 3px var(--glow-a)}
 .settings-card textarea::placeholder{color:var(--ink-3);font-size:.875rem}
 .provider-note{background:var(--surface-2);border-color:var(--line);border-radius:10px}

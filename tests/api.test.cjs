@@ -42,7 +42,10 @@ function request(baseUrl, extra = {}) {
 }
 
 async function responseServer(t, contentType, body, status = 200) {
-  return localServer(t, (_req, res) => {
+  return localServer(t, async (req, res) => {
+    // 先读完请求体再回复。否则服务器回完就关连接，客户端还在上传请求体时会收到 RST，
+    // 高负载下（例如和 UI 测试并行）就会偶发变成"网络失败"而不是预期的 API 错误。
+    for await (const _chunk of req);
     if (contentType) res.setHeader('Content-Type', contentType);
     res.writeHead(status);
     res.end(body);
