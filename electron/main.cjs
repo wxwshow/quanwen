@@ -8,7 +8,7 @@ const { createConfigStore } = require('./config-store.cjs');
 const { createScreenGrab } = require('./screen-grab.cjs');
 
 app.setName('圈问');
-const DEFAULTS = { baseUrl: '', model: '', provider: 'custom', protocol: 'openai', shortcut: 'Control+Shift+Space', keyboardMode: 'tap', mouseButton: 'none', mouseMode: 'hold', fontSize: rules.fontSize.default, theme: 'light', systemPrompt: '', answerLanguage: 'auto' };
+const DEFAULTS = { baseUrl: '', model: '', provider: 'custom', protocol: 'openai', shortcut: 'Control+Shift+Space', keyboardMode: 'tap', mouseButton: 'none', mouseMode: 'hold', fontSize: rules.fontSize.default, theme: rules.defaultTheme, systemPrompt: '', answerLanguage: 'auto' };
 const IMAGE_PAYLOAD = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
 const MAX_IMAGE_PAYLOAD = 12 * 1024 * 1024;
 let settings = { ...DEFAULTS };
@@ -21,6 +21,8 @@ let captureSession = 0;
 let chatImage = null;
 let chatMessages = [];
 let chatVersion = 0;
+// 上一段对话：清空或换新选区前存一份，供“撤销 / 回到上一段”找回。只留在内存里。
+let archive = null;
 let request = null;
 let quitting = false;
 let startupNotice = '';
@@ -77,7 +79,7 @@ async function readSettings() {
     const data = await configStore().read();
     settings = { ...DEFAULTS, ...validateInputSettings({ ...DEFAULTS, ...data }) };
     settings.fontSize = clampFontSize(data.fontSize);
-    settings.theme = validTheme(data.theme);
+    settings.theme = validTheme(data.theme, DEFAULTS.theme);
     try { Object.assign(settings, normalizePreferences(data)); } catch { Object.assign(settings, normalizePreferences({})); }
     if (data.baseUrl && data.model) Object.assign(settings, normalizeConfig(data));
     encryptedKey = typeof data.encryptedKey === 'string' ? data.encryptedKey : '';
@@ -155,7 +157,8 @@ function ensureOverlay(display) {
 
 async function beginCapture(holdDevice = null) {
   if (capture) return;
-  if (request) throw new Error('请先停止当前回答，再圈选新的区域。');
+  // 不打断：正在回答时直接停止，已收到的部分保留在原对话里，之后仍可找回。
+  if (request) request.controller.abort();
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const state = { display, holdDevice, released: false, ready: false, image: null, dataUrl: '', session: ++captureSession, previousMain: mainWindow?.isVisible(), previousChat: chatWindow?.isVisible() };
   capture = state;
@@ -221,6 +224,7 @@ function finishCapture(bounds) {
   // JPEG 体积通常只有 PNG 的 1/4～1/10，上传更快、更省 token，对文字截图的可读性影响很小。
   const jpeg = cropped.toJPEG(rules.image.jpegQuality);
   const finalSize = cropped.getSize();
+  const replaced = archiveCurrent();
   chatImage = { dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`, width: finalSize.width, height: finalSize.height };
   chatMessages = []; chatVersion++;
   capture = null;
@@ -239,11 +243,51 @@ function finishCapture(bounds) {
     });
   } else {
     chatWindow.setBounds({ x: Math.round(px), y: Math.round(py), width: winWidth, height: winHeight });
-    send(chatWindow, 'chat:ready', chatState()); chatWindow.show(); chatWindow.focus();
+    send(chatWindow, 'chat:ready', { ...chatState(), replaced }); chatWindow.show(); chatWindow.focus();
   }
 }
 
-function chatState() { return { image: chatImage, messages: chatMessages, version: chatVersion, settings: publicSettings() }; }
+function chatState() { return { image: chatImage, messages: chatMessages, version: chatVersion, archived: Boolean(archive), settings: publicSettings() }; }
+
+function archiveCurrent() {
+  if (!chatImage || !chatMessages.length) return false;
+  archive = { image: chatImage, messages: chatMessages };
+  return true;
+}
+
+function clearChat() {
+  // 正在回答也能直接清空：先停止，版本号变化后旧回答不会再写回。
+  request?.controller.abort();
+  archiveCurrent();
+  chatMessages = []; chatVersion++;
+  return chatState();
+}
+
+function restoreChat() {
+  request?.controller.abort();
+  if (!archive) throw new Error('没有可以找回的对话。');
+  const current = chatImage && chatMessages.length ? { image: chatImage, messages: chatMessages } : null;
+  ({ image: chatImage, messages: chatMessages } = archive);
+  archive = current; chatVersion++;
+  return chatState();
+}
+
+// 保存配置后自动试连：发一条极短的消息，收到第一个字就停，尽量少花额度。
+async function testConnection() {
+  if (!encryptedKey || !settings.baseUrl || !settings.model) throw new Error('请先填写 API 地址、密钥和模型名称。');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  const started = Date.now();
+  let firstByte = 0;
+  try {
+    const apiKey = safeStorage.decryptString(Buffer.from(encryptedKey, 'base64'));
+    await streamChat({ config: settings, apiKey, messages: [{ role: 'user', content: '请只回复一个字：好' }], signal: controller.signal, onDelta: () => { if (!firstByte) { firstByte = Date.now(); controller.abort(); } } });
+    firstByte ||= Date.now();
+  } catch (error) {
+    if (!firstByte) throw controller.signal.aborted ? new Error('20 秒内没有回应，请检查网络或 API 地址。') : error;
+  } finally { clearTimeout(timer); }
+  return { ok: true, ms: firstByte - started };
+}
 
 async function saveSettings(input) {
   if (!input || typeof input !== 'object') throw new Error('配置无效。');
@@ -257,12 +301,12 @@ async function saveSettings(input) {
   let nextKey = encryptedKey;
   if (input.clearKey) nextKey = '';
   if (input.apiKey) {
-    if (typeof input.apiKey !== 'string' || !input.apiKey.trim() || input.apiKey.length > 4096 || /[\r\n]/.test(input.apiKey)) throw new Error('API Key 格式不正确。');
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('系统加密不可用，无法安全保存 API Key。');
+    if (typeof input.apiKey !== 'string' || !input.apiKey.trim() || input.apiKey.length > 4096 || /[\r\n]/.test(input.apiKey)) throw new Error('密钥格式不正确。');
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('系统加密不可用，无法安全保存密钥。');
     nextKey = safeStorage.encryptString(input.apiKey.trim()).toString('base64');
   }
   if (nextKey && (!next.baseUrl || !next.model)) throw new Error('请填写 API 地址和模型名称，或移除已存密钥。');
-  if (encryptedKey && !input.apiKey && !input.clearKey && next.baseUrl && new URL(next.baseUrl).origin !== new URL(settings.baseUrl).origin) throw new Error('API 服务地址已更换，请填写对应服务的 API Key，或移除已存密钥后保存。');
+  if (encryptedKey && !input.apiKey && !input.clearKey && next.baseUrl && new URL(next.baseUrl).origin !== new URL(settings.baseUrl).origin) throw new Error('API 地址已更换，请填写该服务的密钥，或移除已存密钥后保存。');
   const old = settings;
   try {
     await startInput(next);
@@ -286,7 +330,7 @@ async function sendChat(payload) {
   if (request) throw new Error('请等待当前回答结束。');
   if (!chatImage) throw new Error('请先圈选一块屏幕区域。');
   if (typeof payload?.text !== 'string' || !payload.text.trim() || payload.text.length > rules.questionMax) throw new Error(`请输入不超过 ${rules.questionMax} 字的问题。`);
-  if (!encryptedKey || !settings.baseUrl || !settings.model) throw new Error('请先在设置中填写 API 地址、Key 和支持图片的模型。');
+  if (!encryptedKey || !settings.baseUrl || !settings.model) throw new Error('请先在设置中填写 API 地址、密钥和支持图片的模型。');
   if (chatMessages.length >= rules.conversationMax) throw new Error('当前对话过长，请清空对话后继续。');
   let image = chatImage.dataUrl;
   if (!chatMessages.length && payload.image) {
@@ -310,11 +354,12 @@ async function sendChat(payload) {
       config: settings, apiKey, messages: [...chatMessages, user], system: buildSystemPrompt(settings), signal: controller.signal,
       onDelta: (text) => { touch(); answer += text; send(chatWindow, 'chat:delta', { text, version: active.version }); },
     });
-    chatMessages.push(user, { role: 'assistant', content: answer });
+    // 期间对话被清空或换了新选区，就不再写回旧回答。
+    if (active.version === chatVersion) chatMessages.push(user, { role: 'assistant', content: answer });
     return { text: answer };
   } catch (error) {
     if (controller.signal.aborted) {
-      if (answer) chatMessages.push(user, { role: 'assistant', content: answer });
+      if (answer && active.version === chatVersion) chatMessages.push(user, { role: 'assistant', content: answer });
       return { text: answer, stopped: true, timedOut: [idleReason, totalReason].includes(controller.signal.reason) };
     }
     throw error;
@@ -338,7 +383,9 @@ function registerIPC() {
   bind('capture:get', () => [overlayWindow], () => capture?.image ? { dataUrl: capture.dataUrl, width: capture.display.size.width, height: capture.display.size.height, hold: Boolean(capture.holdDevice), released: capture.released, session: capture.session } : null);
   bind('capture:finish', () => [overlayWindow], (bounds) => finishCapture(bounds));
   bind('chat:get', () => [chatWindow], () => chatState());
-  bind('chat:clear', () => [chatWindow], () => { if (request) throw new Error('请先停止回答。'); chatMessages = []; chatVersion++; return chatState(); });
+  bind('chat:clear', () => [chatWindow], () => clearChat());
+  bind('chat:restore', () => [chatWindow], () => restoreChat());
+  bind('api:test', () => [mainWindow], () => testConnection());
   bind('chat:send', () => [chatWindow], (payload) => sendChat(payload));
   bind('chat:cancel', () => [chatWindow], () => request?.controller.abort());
   bind('window:settings', () => [chatWindow, mainWindow], (tab) => showMain(['home', 'api', 'input', 'appearance'].includes(tab) ? tab : 'api'));
@@ -358,8 +405,8 @@ function trayIcon() {
   for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
     const distance = Math.hypot(x - 15.5, y - 15.5);
     const index = (y * 32 + x) * 4;
-    // createFromBitmap 使用 BGRA 顺序：底色陶土橙 #C96442，圆环米白。
-    if (distance < 15) { const ring = distance > 7 && distance < 10; pixels[index] = ring ? 238 : 66; pixels[index + 1] = ring ? 243 : 100; pixels[index + 2] = ring ? 245 : 201; pixels[index + 3] = 255; }
+    // createFromBitmap 使用 BGRA 顺序：底色朱砂红 #C2412D，圆环米白。
+    if (distance < 15) { const ring = distance > 7 && distance < 10; pixels[index] = ring ? 238 : 45; pixels[index + 1] = ring ? 243 : 65; pixels[index + 2] = ring ? 245 : 194; pixels[index + 3] = 255; }
   }
   return nativeImage.createFromBitmap(pixels, { width: 32, height: 32 });
 }
@@ -371,7 +418,7 @@ else {
     await readSettings(); registerIPC();
     tray = new Tray(trayIcon());
     tray.setToolTip('圈问 · 圈一下，接着问');
-    tray.setContextMenu(Menu.buildFromTemplate([{ label: '圈选屏幕', click: () => beginCapture().catch((error) => notify(error.message)) }, { label: '打开圈问', click: () => showMain() }, { label: '快捷方式设置', click: () => showMain('input') }, { type: 'separator' }, { label: '退出圈问', click: () => app.quit() }]));
+    tray.setContextMenu(Menu.buildFromTemplate([{ label: '圈选屏幕', click: () => beginCapture().catch((error) => notify(error.message)) }, { label: '回到对话', click: () => { if (chatWindow && !chatWindow.isDestroyed() && chatImage) { chatWindow.show(); chatWindow.focus(); } else beginCapture().catch((error) => notify(error.message)); } }, { label: '打开圈问', click: () => showMain() }, { label: '快捷方式设置', click: () => showMain('input') }, { type: 'separator' }, { label: '退出圈问', click: () => app.quit() }]));
     tray.on('double-click', () => showMain());
     nativeTheme.on('updated', () => { if (settings.theme === 'system') broadcastSettings(); });
     await startInput(settings).catch((error) => { startupNotice = error.message; });

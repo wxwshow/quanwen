@@ -13,7 +13,8 @@ test('home and independently configurable keyboard / sidekey trigger modes', asy
   await page.locator('input[name="keyboardMode"][value="hold"]').check();
   await page.locator('#mouse-button').selectOption('back');
   await page.locator('input[name="mouseMode"][value="tap"]').check();
-  await page.getByRole('button', { name: '保存快捷方式' }).click();
+  // 快捷方式改动即保存，没有单独的保存按钮
+  await expect(page.getByRole('button', { name: '保存快捷方式' })).toHaveCount(0);
   await expect(page.locator('.toast')).toContainText('预览设置已更新');
   await page.reload();
   await page.getByRole('button', { name: '快捷方式', exact: true }).click();
@@ -24,6 +25,7 @@ test('home and independently configurable keyboard / sidekey trigger modes', asy
   await page.screenshot({ path: path.join(__dirname, '..', 'artifacts', 'shortcuts.png') });
   await page.locator('#mouse-button').selectOption('none');
   await expect(page.locator('input[name="mouseMode"][value="tap"]')).toBeDisabled();
+  await expect(page.locator('#mouse-mode-row')).toBeHidden();
   expect(errors).toEqual([]);
 });
 
@@ -55,6 +57,7 @@ test('domestic presets fill editable fields and retain protocol selection after 
     await expect(page.locator('#model')).toHaveValue(preset.model);
     await expect(page.locator('#protocol')).toHaveValue(preset.protocol);
     await expect(page.locator('#provider-hint')).toHaveText(preset.hint);
+    await expect(page.locator('#protocol')).toBeHidden();
   }
   await page.locator('#provider').selectOption('qwen-native');
   await page.locator('#model').fill('my-vision-endpoint');
@@ -69,6 +72,7 @@ test('domestic presets fill editable fields and retain protocol selection after 
   await page.screenshot({ path: path.join(__dirname, '..', 'artifacts', 'api-presets.png'), fullPage: true });
   await page.locator('#provider').selectOption('custom');
   await expect(page.locator('#model')).toHaveValue('my-vision-endpoint');
+  await expect(page.locator('#protocol')).toBeVisible();
   for (const protocol of ['anthropic', 'responses', 'openai']) {
     await page.locator('#protocol').selectOption(protocol);
     await page.getByRole('button', { name: '保存配置' }).click();
@@ -77,6 +81,19 @@ test('domestic presets fill editable fields and retain protocol selection after 
     await expect(page.locator('#protocol')).toHaveValue(protocol);
   }
   expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('preview-native-key');
+  // 粘贴完整地址时自动识别接口格式与服务商，并提示有未保存的修改
+  await page.locator('#base-url').fill('https://gateway.example.com/v1/messages');
+  await expect(page.locator('#protocol')).toHaveValue('anthropic');
+  await expect(page.locator('#protocol-hint')).toContainText('已按地址自动选择');
+  await expect(page.locator('#save-hint')).toHaveText('有未保存的修改');
+  await page.locator('#base-url').fill('https://open.bigmodel.cn/api/paas/v4');
+  await expect(page.locator('#provider')).toHaveValue('zhipu');
+  await expect(page.locator('#detect-note')).toContainText('智谱');
+  // 未保存的修改切换页面后仍在
+  await page.getByRole('button', { name: '外观', exact: true }).click();
+  await page.getByRole('button', { name: '模型与 API', exact: true }).click();
+  await expect(page.locator('#provider')).toHaveValue('zhipu');
+  await expect(page.locator('#save-hint')).toHaveText('有未保存的修改');
   expect(errors).toEqual([]);
 });
 
@@ -181,9 +198,22 @@ test('capture selection opens conversation, supports annotations, streaming, sto
   await expect(page.locator('.message.assistant').last().locator('.message-content strong')).toHaveText('不会调用真实 API');
   await expect(page.getByRole('button', { name: '发送问题' })).toBeVisible();
   await page.screenshot({ path: path.join(__dirname, '..', 'artifacts', 'chat.png') });
+  await expect(page.locator('.annotation-tools')).toBeHidden();
+  await page.getByRole('button', { name: '清空对话' }).click();
+  await expect(page.locator('.message')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '清空对话' })).toBeHidden();
+  await page.locator('.toast').getByRole('button', { name: '撤销' }).click();
+  await expect(page.locator('.message.assistant')).toHaveCount(2);
   await page.getByRole('button', { name: '清空对话' }).click();
   await expect(page.locator('.message')).toHaveCount(0);
   await expect(page.locator('.chat-welcome')).toBeVisible();
+  await expect(page.locator('.annotation-tools')).toBeVisible();
+  // 空输入时发送键不可按；Esc 可以收回正在生成的回答
+  await expect(page.getByRole('button', { name: '发送问题' })).toBeDisabled();
+  await page.locator('#question').fill('再解释一次'); await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: '停止回答' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '发送问题' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

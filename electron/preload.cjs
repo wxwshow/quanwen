@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('quanwen', {
   sendChat: (payload) => ipcRenderer.invoke('chat:send', payload),
   cancelChat: () => ipcRenderer.invoke('chat:cancel'),
   clearChat: () => ipcRenderer.invoke('chat:clear'),
+  restoreChat: () => ipcRenderer.invoke('chat:restore'),
+  testConnection: () => ipcRenderer.invoke('api:test'),
   showSettings: (tab) => ipcRenderer.invoke('window:settings', tab),
   closeWindow: () => ipcRenderer.invoke('window:close'),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
