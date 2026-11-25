@@ -40,12 +40,14 @@
   "conversationMax": 38,
   "image": {
     "maxEdge": 2048,
-    "jpegQuality": 88
+    "jpegQuality": 88,
+    "maxInContext": 3
   },
   "request": {
     "idleTimeoutMs": 90000,
     "totalTimeoutMs": 600000
   },
   "anthropicMaxTokens": 8192,
-  "defaultTheme": "system"
+  "defaultTheme": "system",
+  "conversationTextMax": 80000
 }

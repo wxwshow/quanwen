@@ -139,3 +139,303 @@ export function renderMarkdown(source) {
   flush();
   return out.join('');
 }
+
+function openCodeState(text) {
+  const newline = text.indexOf('\n');
+  if (newline < 0) return null;
+  const opening = FENCE.exec(text.slice(0, newline));
+  if (!opening) return null;
+  const marker = opening[1];
+  const lines = text.slice(newline + 1).split('\n');
+  const closing = lines.findIndex((line) => line.trim().startsWith(marker));
+  return {
+    opening: text.slice(0, newline + 1),
+    marker,
+    closed: closing >= 0,
+    body: closing >= 0 ? lines.slice(0, closing).join('\n') : lines.join('\n'),
+  };
+}
+
+function createListState(node, text, start) {
+  const created = [];
+  let stack = [], cursor = start, buffer = '', pendingBlank = false, partial = null;
+  const updateItem = (item) => {
+    for (const child of [...item.li.childNodes]) {
+      if (child.nodeType !== 1 || !['UL', 'OL'].includes(child.tagName)) child.remove();
+    }
+    const html = item.text.split('\n').map(inline).join('<br>');
+    const nested = [...item.li.childNodes].find((child) => child.nodeType === 1 && ['UL', 'OL'].includes(child.tagName));
+    if (nested) nested.insertAdjacentHTML('beforebegin', html);
+    else item.li.insertAdjacentHTML('beforeend', html);
+  };
+  const addItem = (match) => {
+    const indent = match[1].replace(/\t/g, '    ').length;
+    const ordered = /\d/.test(match[2]);
+    const tag = ordered ? 'ol' : 'ul';
+    while (stack.length && indent < stack[stack.length - 1].indent) stack.pop();
+    let top = stack[stack.length - 1];
+    let list;
+    if (!top || indent > top.indent) {
+      list = document.createElement(tag);
+      if (ordered && parseInt(match[2], 10) !== 1) list.start = parseInt(match[2], 10);
+      (top ? top.li : node).append(list);
+      created.push(list);
+      stack.push({ indent, tag, list, li: null, item: null });
+    } else if (top.tag !== tag) {
+      list = document.createElement(tag);
+      top.list.parentNode.append(list);
+      created.push(list);
+      stack[stack.length - 1] = { indent, tag, list, li: null, item: null };
+    } else list = top.list;
+    const li = document.createElement('li');
+    const item = { li, text: match[3] };
+    list.append(li);
+    created.push(li);
+    updateItem(item);
+    stack[stack.length - 1] = { indent, tag, list, li, item };
+  };
+  const snapshot = () => ({ stack: stack.slice(), createdLength: created.length, pendingBlank });
+  const undoPartial = () => {
+    if (!partial) return;
+    for (let index = created.length - 1; index >= partial.createdLength; index--) created[index].remove();
+    created.length = partial.createdLength;
+    stack = partial.stack;
+    pendingBlank = partial.pendingBlank;
+    if (partial.item) {
+      partial.item.text = partial.previousText;
+      updateItem(partial.item);
+    }
+    partial = null;
+  };
+  const applyPartial = (line) => {
+    if (!line.trim()) return true;
+    const saved = snapshot();
+    const match = LIST.exec(line);
+    if (match) {
+      pendingBlank = false;
+      addItem(match);
+      partial = saved;
+      return true;
+    }
+    const item = stack[stack.length - 1]?.item;
+    if (item && !pendingBlank && /^\s{2,}/.test(line)) {
+      const previousText = item.text;
+      item.text += `\n${line.trim()}`;
+      updateItem(item);
+      partial = { ...saved, item, previousText };
+      return true;
+    }
+    return 'tail';
+  };
+  const processLine = (line) => {
+    if (!line.trim()) { if (stack.length) pendingBlank = true; return true; }
+    if (pendingBlank) {
+      if (!LIST.test(line)) return false;
+      pendingBlank = false;
+    }
+    const match = LIST.exec(line);
+    if (match) { addItem(match); return true; }
+    const item = stack[stack.length - 1]?.item;
+    if (item && /^\s{2,}/.test(line)) {
+      item.text += `\n${line.trim()}`;
+      updateItem(item);
+      return true;
+    }
+    return false;
+  };
+  const update = (added) => {
+    undoPartial();
+    const parts = (buffer + added).split('\n');
+    buffer = '';
+    let position = cursor;
+    for (let index = 0; index < parts.length - 1; index++) {
+      const line = parts[index];
+      if (!processLine(line)) return { ok: false, end: position };
+      position += line.length + 1;
+    }
+    cursor = position;
+    buffer = parts.at(-1);
+    if (buffer) {
+      const partialResult = applyPartial(buffer);
+      if (partialResult === 'tail') return { ok: true, tail: cursor };
+    }
+    return { ok: true };
+  };
+  const initial = update(text.slice(start));
+  return { kind: 'list', start, received: text.length - start, update, initial };
+}
+
+function createTableState(node, text, start) {
+  const headerEnd = text.indexOf('\n', start);
+  if (headerEnd < 0) return null;
+  const header = text.slice(start, headerEnd);
+  const ruleEnd = text.indexOf('\n', headerEnd + 1);
+  if (ruleEnd < 0) return null;
+  const rule = text.slice(headerEnd + 1, ruleEnd < 0 ? text.length : ruleEnd);
+  if (!header.includes('|') || !TABLE_RULE.test(rule)) return null;
+  if (FENCE.test(header) || HR.test(header) || /^\s*>/.test(header) || /^\s{0,3}#{1,6}\s+/.test(header) || LIST.test(header)) return null;
+  const head = splitRow(header);
+  const wrapper = document.createElement('div');
+  wrapper.className = 'md-table';
+  const table = document.createElement('table');
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  for (const cell of head) {
+    const th = document.createElement('th');
+    th.innerHTML = inline(cell);
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  const tbody = document.createElement('tbody');
+  table.append(thead, tbody);
+  wrapper.append(table);
+  node.append(wrapper);
+  const created = [wrapper];
+  let cursor = ruleEnd < 0 ? text.length : ruleEnd + 1;
+  let buffer = '', partialLength = created.length;
+  const appendRow = (line) => {
+    const row = splitRow(line);
+    const tr = document.createElement('tr');
+    head.forEach((_, index) => {
+      const td = document.createElement('td');
+      td.innerHTML = inline(row[index] ?? '');
+      tr.append(td);
+    });
+    tbody.append(tr);
+    created.push(tr);
+  };
+  const undoPartial = () => {
+    while (created.length > partialLength) created.pop().remove();
+  };
+  const processLine = (line) => {
+    if (!line.trim() || !line.includes('|')) return false;
+    appendRow(line);
+    return true;
+  };
+  const update = (added) => {
+    undoPartial();
+    const parts = (buffer + added).split('\n');
+    buffer = '';
+    let position = cursor;
+    for (let index = 0; index < parts.length - 1; index++) {
+      const line = parts[index];
+      if (!processLine(line)) return { ok: false, end: position };
+      position += line.length + 1;
+    }
+    cursor = position;
+    buffer = parts.at(-1);
+    partialLength = created.length;
+    if (buffer.trim() && !buffer.includes('|')) return { ok: true, tail: cursor };
+    if (buffer.trim()) appendRow(buffer);
+    return { ok: true };
+  };
+  const initial = update(text.slice(cursor));
+  return { kind: 'table', start, received: text.length - start, update, initial };
+}
+
+export function createMarkdownAppender(node) {
+  let source = '', scanned = 0, committed = 0, stable = 0, pendingStable = 0, fence = '', committedNodes = 0, activeCode = null;
+  let inList = false, listBlank = false, activeList = null, activeTable = null;
+  const reset = () => {
+    source = ''; scanned = 0; committed = 0; stable = 0; pendingStable = 0; fence = ''; committedNodes = 0; activeCode = null;
+    inList = false; listBlank = false; activeList = null; activeTable = null;
+    node.replaceChildren();
+  };
+  return (value) => {
+    const text = String(value ?? '').replace(/\r\n?/g, '\n');
+    if (!text.startsWith(source)) reset();
+    const added = text.slice(source.length);
+    if (!added) return;
+    source = text;
+    let cursor = scanned;
+    while (cursor < text.length) {
+      const newline = text.indexOf('\n', cursor);
+      if (newline < 0) break;
+      const line = text.slice(cursor, newline);
+      if (fence) {
+        if (line.trim().startsWith(fence)) fence = '';
+      } else if (!line.trim()) {
+        if (!pendingStable) pendingStable = newline + 1;
+        if (inList) listBlank = true;
+      } else {
+        const listItem = LIST.test(line);
+        if (inList && !listBlank && !listItem && /^\s{2,}/.test(line)) {
+          cursor = newline + 1;
+          continue;
+        }
+        if (pendingStable && !listItem) stable = pendingStable;
+        pendingStable = 0;
+        inList = listItem;
+        listBlank = false;
+        const opening = FENCE.exec(line);
+        if (opening) {
+          stable = Math.max(stable, cursor);
+          fence = opening[1];
+        }
+      }
+      cursor = newline + 1;
+    }
+    scanned = cursor;
+    if (activeCode) {
+      const tail = text.slice(committed);
+      const code = tail.startsWith(activeCode.opening) ? openCodeState(tail) : null;
+      if (code && !code.closed) {
+        activeCode.node.querySelector('code').textContent = code.body;
+        return;
+      }
+      activeCode = null;
+    }
+    for (const active of [activeList, activeTable]) {
+      if (!active) continue;
+      while (node.childNodes.length > active.nodeCount) node.lastChild.remove();
+      const added = text.slice(committed + active.start + active.received);
+      active.received += added.length;
+      const result = active.update(added);
+      if (result.ok) {
+        active.nodeCount = node.childNodes.length;
+        if (result.tail !== undefined) {
+          const partial = renderMarkdown(text.slice(committed + active.start + result.tail));
+          if (partial) node.insertAdjacentHTML('beforeend', partial);
+        }
+        return;
+      }
+      committed += active.start + result.end;
+      committedNodes = node.childNodes.length;
+      stable = Math.max(stable, committed);
+      if (active === activeList) activeList = null;
+      else activeTable = null;
+      break;
+    }
+    while (node.childNodes.length > committedNodes) node.lastChild.remove();
+    if (stable > committed) {
+      node.insertAdjacentHTML('beforeend', renderMarkdown(text.slice(committed, stable)));
+      committed = stable;
+      committedNodes = node.childNodes.length;
+    }
+    while (true) {
+      const remaining = text.slice(committed);
+      const start = remaining.search(/\S/);
+      if (start < 0) break;
+      const block = remaining.slice(start);
+      const active = LIST.test(block) ? createListState(node, remaining, start) : createTableState(node, remaining, start);
+      if (!active) break;
+      if (active.initial.ok) {
+        active.nodeCount = node.childNodes.length;
+        if (active.kind === 'list') activeList = active;
+        else activeTable = active;
+        if (active.initial.tail !== undefined) {
+          const partial = renderMarkdown(text.slice(committed + active.start + active.initial.tail));
+          if (partial) node.insertAdjacentHTML('beforeend', partial);
+        }
+        return;
+      }
+      committed += active.start + active.initial.end;
+      committedNodes = node.childNodes.length;
+      stable = Math.max(stable, committed);
+    }
+    const tail = renderMarkdown(text.slice(committed));
+    if (tail) node.insertAdjacentHTML('beforeend', tail);
+    const code = openCodeState(text.slice(committed));
+    if (code && !code.closed) activeCode = { opening: code.opening, node: node.lastElementChild };
+  };
+}

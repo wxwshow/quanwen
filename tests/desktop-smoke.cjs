@@ -174,6 +174,18 @@ const sendInput = (event) => {
     await home.evaluate(() => window.quanwen.saveAppearance({ fontSize: 16, theme: 'light' }));
     await expect.poll(() => chat.evaluate(() => document.documentElement.style.fontSize)).toBe('16px');
 
+    const homeUrl = home.url();
+    const homeWindowId = await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find((win) => win.webContents.getURL() === url).id, homeUrl);
+    await home.evaluate(() => window.quanwen.closeWindow());
+    await home.evaluate(() => window.quanwen.showSettings('appearance'));
+    await home.waitForTimeout(380);
+    const reopened = await app.evaluate(({ BrowserWindow }, id) => {
+      const win = BrowserWindow.fromId(id);
+      return { visible: win.isVisible(), minimized: win.isMinimized() };
+    }, homeWindowId);
+    expect(reopened).toEqual({ visible: true, minimized: false });
+    await expect(home.locator('.desktop-shell')).toHaveCSS('opacity', '1');
+
     sendInput('mouse-down');
     const warmStart = Date.now();
     await captureReady();

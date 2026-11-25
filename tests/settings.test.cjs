@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { rules, clampFontSize, validTheme, normalizePreferences, buildSystemPrompt } = require('../electron/settings.cjs');
+const { rules, clampFontSize, validTheme, normalizePreferences, buildSystemPrompt, compactHistory, OMITTED_IMAGE } = require('../electron/settings.cjs');
 const { createConfigStore } = require('../electron/config-store.cjs');
 
 test('appearance rules come from the shared rules file', () => {
@@ -47,4 +47,21 @@ test('config store serializes saves and never leaves temporary files behind', as
   assert.deepEqual(await fs.readdir(path.join(dir, 'nested')), ['settings.json']);
   await assert.rejects(store.exclusive(async () => { throw new Error('boom'); }), /boom/);
   assert.equal(await store.exclusive(async () => 'still works'), 'still works');
+});
+
+test('compactHistory keeps only the newest screenshots and replaces older ones with text', () => {
+  const shot = (n) => ({ role: 'user', content: [{ type: 'text', text: `第 ${n} 张` }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${n}` } }] });
+  const answer = (n) => ({ role: 'assistant', content: `回答 ${n}` });
+  const history = [shot(1), answer(1), shot(2), answer(2), { role: 'user', content: '追问' }, answer(3), shot(3), answer(4), shot(4)];
+  const snapshot = JSON.stringify(history);
+  const compact = compactHistory(history, 3);
+  assert.equal(JSON.stringify(history), snapshot, 'input must not be mutated');
+  assert.equal(compact.length, history.length);
+  const images = compact.flatMap((m) => Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image_url') : []);
+  assert.deepEqual(images.map((p) => p.image_url.url.slice(-1)), ['2', '3', '4']);
+  assert.deepEqual(compact[0].content, [{ type: 'text', text: '第 1 张' }, { type: 'text', text: OMITTED_IMAGE }]);
+  assert.equal(compact[4], history[4]);
+  const single = [shot(9)];
+  assert.equal(compactHistory(single, 3)[0], single[0]);
+  assert.ok(rules.image.maxInContext >= 1 && rules.image.maxInContext <= 4);
 });

@@ -217,6 +217,60 @@ test('capture selection opens conversation, supports annotations, streaming, sto
   expect(errors).toEqual([]);
 });
 
+test('several screenshots can share one conversation and every one stays with its question', async ({ page }) => {
+  const errors = []; page.on('pageerror', (error) => errors.push(error.message));
+  const drag = async (from, to) => {
+    await expect(page.locator('#capture-stage')).toBeVisible();
+    await page.waitForFunction(() => {
+      const image = document.querySelector('#screen-image');
+      return image?.style.visibility !== 'hidden' && image.complete && image.naturalWidth > 0;
+    });
+    await page.mouse.move(...from); await page.mouse.down(); await page.mouse.move(...to, { steps: 8 }); await page.mouse.up();
+  };
+  const answered = () => expect(page.getByRole('button', { name: '发送问题' })).toBeVisible({ timeout: 15000 });
+  await page.goto('/'); await page.getByRole('button', { name: '开始圈选', exact: true }).click();
+  await drag([150, 110], [700, 420]);
+  await expect(page.locator('#annotation-canvas')).toBeVisible();
+  await expect(page.locator('#composer-tools')).toBeHidden();
+  await page.locator('#question').fill('第一张是什么'); await page.keyboard.press('Enter');
+  await answered();
+  await expect(page.locator('.message.user .message-figure')).toHaveCount(1);
+  await expect(page.locator('#annotation-canvas')).toHaveCount(0);
+  // 对话里“再圈一张”：截图并入这段对话，随下一个问题发送
+  await page.getByRole('button', { name: '再圈一张' }).click();
+  await expect(page.locator('#capture-stage')).toBeVisible();
+  await drag([220, 160], [760, 470]);
+  await expect(page.locator('.pending-card')).toContainText('将随下一个问题发送');
+  await expect(page.locator('.message.assistant')).toHaveCount(1);
+  // 移除可以撤销
+  await page.getByRole('button', { name: '移除' }).click();
+  await expect(page.locator('.pending-card')).toHaveCount(0);
+  await page.locator('.toast').getByRole('button', { name: '撤销' }).click();
+  await expect(page.locator('.pending-card')).toBeVisible();
+  await page.locator('#question').fill('和第一张比呢'); await page.keyboard.press('Enter');
+  await answered();
+  await expect(page.locator('.message.user .message-figure')).toHaveCount(2);
+  await expect(page.locator('.pending-card')).toHaveCount(0);
+  // 从别处圈选默认开新对话，可以一键并入上一段
+  await page.goto('/'); await page.getByRole('button', { name: '开始圈选', exact: true }).click();
+  await drag([120, 100], [640, 380]);
+  await expect(page.locator('.message')).toHaveCount(0);
+  await page.locator('.toast').getByRole('button', { name: '并入上一段' }).click();
+  await expect(page.locator('.message.assistant')).toHaveCount(2);
+  await expect(page.locator('.pending-card')).toBeVisible();
+  // 打开开关后，之后的圈选都直接并入
+  await page.locator('#append-captures').check();
+  await page.locator('#question').fill('第三张呢'); await page.keyboard.press('Enter');
+  await answered();
+  await page.goto('/'); await page.getByRole('button', { name: '开始圈选', exact: true }).click();
+  await drag([180, 130], [600, 360]);
+  await expect(page.locator('.message.assistant')).toHaveCount(3);
+  await expect(page.locator('.pending-card')).toBeVisible();
+  await expect(page.locator('#append-captures')).toBeChecked();
+  await page.screenshot({ path: path.join(__dirname, '..', 'artifacts', 'chat-multi.png') });
+  expect(errors).toEqual([]);
+});
+
 test('hold selection waits for release and empty selections cancel', async ({ page }) => {
   await page.goto('/?view=capture&hold=1');
   await expect(page.locator('#capture-stage')).toBeVisible();
@@ -231,4 +285,204 @@ test('hold selection waits for release and empty selections cancel', async ({ pa
   await page.getByRole('button', { name: '开始圈选', exact: true }).click(); await expect(page.locator('#capture-stage')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '开始圈选', exact: true })).toBeVisible();
+});
+
+test('motion tokens, reduced motion, and narrow / wide layouts stay stable', async ({ page }) => {
+  const errors = []; page.on('pageerror', (error) => errors.push(error.message));
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/');
+  const tokens = await page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement);
+    return [style.getPropertyValue('--motion-fast').trim(), style.getPropertyValue('--motion-base').trim(), style.getPropertyValue('--ease-out').trim()];
+  });
+  expect(tokens).toEqual(['110ms', '180ms', 'cubic-bezier(.22,1,.36,1)']);
+  await page.locator('.nav-item[data-tab="api"]').click();
+  expect(await page.locator('#provider').evaluate((node) => parseFloat(getComputedStyle(node).transitionDuration))).toBeGreaterThan(0);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?tab=appearance');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: path.join(__dirname, '..', 'artifacts', 'home-wide.png'), fullPage: true });
+
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.goto('/?view=chat');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: path.join(__dirname, '..', 'artifacts', 'chat-narrow.png') });
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  await page.locator('.nav-item[data-tab="input"]').click();
+  await page.locator('#record-shortcut').click();
+  await page.keyboard.press('Control+Alt+Q');
+  await expect(page.locator('.toast')).toBeVisible();
+  const duration = await page.locator('.toast').evaluate((node) => parseFloat(getComputedStyle(node).animationDuration));
+  expect(duration).toBeLessThanOrEqual(0.001);
+  await page.screenshot({ path: path.join(__dirname, '..', 'artifacts', 'motion-reduced.png') });
+  expect(errors).toEqual([]);
+});
+
+test('long streamed markdown keeps the complete rendering without horizontal overflow', async ({ page }) => {
+  const errors = []; page.on('pageerror', (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.goto('/?view=chat');
+  const result = await page.evaluate(async () => {
+    const { createMarkdownAppender, renderMarkdown } = await import('/src/markdown.js');
+    const source = Array.from({ length: 120 }, (_, index) => `### 第 ${index + 1} 段\n\n包含 **重点**、\`代码\` 和[链接](https://example.com)。\n\n- 第一项\n- 第二项\n\n- 跨空行的列表项\n\n\`\`\`js\nconst value = ${index};\n\`\`\`\n`).join('\n');
+    const node = document.createElement('div');
+    node.className = 'message-content';
+    document.querySelector('#messages').append(node);
+    const append = createMarkdownAppender(node);
+    for (let offset = 0; offset < source.length; offset += 720) {
+      append(source.slice(0, offset));
+      await new Promise(requestAnimationFrame);
+    }
+    append(source);
+    const expected = document.createElement('div');
+    expected.innerHTML = renderMarkdown(source);
+    const matches = node.innerHTML === expected.innerHTML;
+    const codeSource = `\`\`\`js\n${Array.from({ length: 400 }, (_, index) => `const value${index} = ${index};`).join('\n')}\n\`\`\``;
+    node.replaceChildren();
+    const appendCode = createMarkdownAppender(node);
+    for (let offset = 0; offset < codeSource.length; offset += 900) {
+      appendCode(codeSource.slice(0, offset));
+      await new Promise(requestAnimationFrame);
+    }
+    appendCode(codeSource);
+    expected.innerHTML = renderMarkdown(codeSource);
+    const codeMatches = node.innerHTML === expected.innerHTML;
+    const trickySource = '- item\n  ```\ncode\n\nparagraph\n```\n\nafter\n```\nreal code\n```\n';
+    node.replaceChildren();
+    const appendTricky = createMarkdownAppender(node);
+    for (let offset = 0; offset < trickySource.length; offset += 3) {
+      appendTricky(trickySource.slice(0, offset));
+      await new Promise(requestAnimationFrame);
+    }
+    appendTricky(trickySource);
+    expected.innerHTML = renderMarkdown(trickySource);
+    const trickyMatches = node.innerHTML === expected.innerHTML;
+    const cases = [
+      '| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |',
+      '- a\n  1. b\n  - c\n  2. d\n- e\n\nparagraph',
+      '- a\n  continuation\n\n- b\n\ntext',
+      '3. three\n4. four\n\n1. one',
+    ];
+    const caseMatches = [];
+    for (const value of cases) {
+      node.replaceChildren();
+      const appendCase = createMarkdownAppender(node);
+      for (let offset = 0; offset <= value.length; offset++) appendCase(value.slice(0, offset));
+      expected.innerHTML = renderMarkdown(value);
+      caseMatches.push(node.innerHTML === expected.innerHTML);
+    }
+    return {
+      matches,
+      codeMatches,
+      trickyMatches,
+      caseMatches,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      characters: source.length + codeSource.length + trickySource.length,
+    };
+  });
+  expect(result.matches).toBe(true);
+  expect(result.codeMatches).toBe(true);
+  expect(result.trickyMatches).toBe(true);
+  expect(result.caseMatches).toEqual([true, true, true, true]);
+  expect(result.overflow).toBe(false);
+  expect(result.characters).toBeGreaterThan(10000);
+  expect(errors).toEqual([]);
+});
+
+test('animated hidden states remain usable when interrupted', async ({ page }) => {
+  const errors = []; page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/?view=chat');
+  const state = await page.evaluate(async () => {
+    const { toggleHidden } = await import('/src/motion.js');
+    const node = document.createElement('div');
+    node.hidden = true;
+    document.body.append(node);
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    toggleHidden(node, false);
+    await wait(20);
+    toggleHidden(node, true);
+    await wait(20);
+    toggleHidden(node, false);
+    await wait(260);
+    return { hidden: node.hidden, pointerEvents: node.style.pointerEvents, ariaHidden: node.hasAttribute('aria-hidden') };
+  });
+  expect(state).toEqual({ hidden: false, pointerEvents: '', ariaHidden: false });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const reduced = await page.evaluate(async () => {
+    const { toggleHidden } = await import('/src/motion.js');
+    const node = document.createElement('div');
+    node.hidden = true;
+    document.body.append(node);
+    toggleHidden(node, false);
+    return node.hidden;
+  });
+  expect(reduced).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('motion helpers preserve centered geometry and feedback interruptions stay coherent', async ({ page }) => {
+  const errors = []; page.on('pageerror', (error) => errors.push(error.message));
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/?view=chat');
+  const result = await page.evaluate(async () => {
+    const { animateIn, animateOut } = await import('/src/motion.js');
+    const { flashButton, toast } = await import('/src/ui.js');
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const frame = () => new Promise(requestAnimationFrame);
+    const centered = document.createElement('div');
+    centered.style.cssText = 'position:fixed;left:50%;top:40%;transform:translateX(-50%);width:80px;height:30px';
+    document.body.append(centered);
+    const baseTransform = getComputedStyle(centered).transform;
+    const enter = animateIn(centered, { duration: 300 });
+    await frame(); await frame();
+    const enterTransform = getComputedStyle(centered).transform;
+    enter.cancel();
+    const exit = animateOut(centered, { duration: 300 });
+    await frame(); await frame();
+    const exitTransform = getComputedStyle(centered).transform;
+    exit.cancel();
+    centered.remove();
+
+    const button = document.createElement('button');
+    button.textContent = '复制';
+    document.body.append(button);
+    flashButton(button, '已复制', 20);
+    await wait(60);
+    const feedbackDuringFade = button.querySelector('.button-feedback')?.isConnected === true;
+    await wait(180);
+    const feedbackRemoved = button.querySelector('.button-feedback') === null;
+    button.remove();
+
+    document.querySelector('.toast')?.remove();
+    toast('停留检查', { duration: 120, action: { label: '撤销', run() {} } });
+    const notice = document.querySelector('.toast');
+    const action = notice.querySelector('.toast-action');
+    notice.dispatchEvent(new MouseEvent('mouseenter'));
+    action.focus();
+    notice.dispatchEvent(new MouseEvent('mouseleave'));
+    await wait(180);
+    const remainedWhileFocused = notice.isConnected;
+    action.blur();
+    notice.dispatchEvent(new MouseEvent('mouseleave'));
+    await wait(340);
+    return {
+      baseTransform,
+      enterTransform,
+      exitTransform,
+      feedbackDuringFade,
+      feedbackRemoved,
+      remainedWhileFocused,
+      removedAfterBlur: !notice.isConnected,
+    };
+  });
+  expect(result.enterTransform).toBe(result.baseTransform);
+  expect(result.exitTransform).toBe(result.baseTransform);
+  expect(result.feedbackDuringFade).toBe(true);
+  expect(result.feedbackRemoved).toBe(true);
+  expect(result.remainedWhileFocused).toBe(true);
+  expect(result.removedAfterBlur).toBe(true);
+  expect(errors).toEqual([]);
 });

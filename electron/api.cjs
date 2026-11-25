@@ -96,7 +96,7 @@ function validateMessages(input) {
       throw new ApiError('每段消息文本不能超过 16000 个字符。');
     }
     textLength += value.length;
-    if (textLength > 80000) throw new ApiError('对话文本总长度不能超过 80000 个字符。');
+    if (textLength > rules.conversationTextMax) throw new ApiError(`对话文本总长度不能超过 ${rules.conversationTextMax} 个字符。`);
     return value;
   };
   const result = [];

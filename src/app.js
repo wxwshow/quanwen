@@ -6,11 +6,15 @@ import { initChat } from './chat.js';
 import { providers, protocols } from './providers.json';
 import { initAppearance, THEMES, FONT_MIN, FONT_MAX, FONT_DEFAULT } from './appearance.js';
 import { toast, windowControls, bindWindowControls } from './ui.js';
+import { animateIn, animateOut, tapFeedback, textFeedback, toggleHidden } from './motion.js';
 import { ANSWER_LANGUAGES, rules } from './rules.js';
+import { version } from '../package.json';
 
 const app = document.querySelector('#app');
 const view = new URLSearchParams(location.search).get('view') || 'home';
 bridge.onNotice(toast);
+bridge.onWindowShown?.(() => animateIn(document.querySelector('.desktop-shell'), { distance: 4, duration: 200 }));
+bridge.onWindowClosing?.((token) => animateOut(document.querySelector('.desktop-shell'), { distance: 4, duration: 120, onFinish: () => bridge.completeWindowClose?.(token) }));
 
 const TABS = [
   { id: 'home', name: '开始使用', icon: 'home' },
@@ -19,7 +23,7 @@ const TABS = [
   { id: 'appearance', name: '外观', icon: 'palette' },
 ];
 const AUTO_SAVE = '改动自动保存';
-const savedMessage = () => (bridge.native ? '已保存，立即生效。' : '预览设置已更新；真实全局按键需在桌面版体验。');
+const savedMessage = (kind) => (bridge.native ? '已保存，立即生效。' : kind === 'input' ? '预览设置已更新；真实全局按键需在桌面版体验。' : '预览设置已更新。');
 const trimSlash = (value) => value.replace(/\/+$/, '');
 
 // 从地址推断服务商与接口格式：用户粘贴地址即可，不必再对照文档手动选格式。
@@ -63,13 +67,14 @@ async function initHome() {
         <div class="brand"><span class="brand-icon">${icon('logo')}</span><div><strong>圈问<span class="version">BETA</span></strong><small>圈一下，接着问。</small></div></div>
         <div class="nav-label">你的工作空间</div>
         <nav aria-label="主导航">${TABS.map((item) => `<button data-tab="${item.id}" class="nav-item ${tab === item.id ? 'active' : ''}" ${tab === item.id ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${item.name}</span>${item.id === 'api' && !settings.hasKey ? '<span class="nav-dot" title="尚未连接模型"></span>' : ''}</button>`).join('')}</nav>
-        <div class="sidebar-bottom"><div class="local-note">${icon('shield')}<div><strong>你的屏幕，你的选择</strong><p>只发送选区 · 不经中转服务器</p></div></div><div class="build-line"><span>QUANWEN</span><span>v0.1.0</span></div></div>
+        <div class="sidebar-bottom"><div class="local-note">${icon('shield')}<div><strong>你的屏幕，你的选择</strong><p>只发选区 · 不经中转</p></div></div><div class="build-line"><span>QUANWEN</span><span>v${esc(version)}</span></div></div>
       </aside>
       <section class="workspace" aria-label="${esc(pageName())}">
         <header class="titlebar"><div class="titlebar-left"></div><div class="titlebar-right">${bridge.native ? '' : '<span class="environment-dot"></span><span>浏览器交互预览</span>'}${windowControls()}</div></header>
         <main class="main-content ${tab === 'home' ? 'home-content' : 'settings-content'}">${tab === 'home' ? homeMarkup() : tab === 'api' ? apiMarkup() : tab === 'input' ? inputMarkup() : appearanceMarkup()}</main>
       </section>
     </div>`;
+    animateIn(document.querySelector('.main-content'), { distance: 6, duration: 220 });
     bindWindowControls();
     document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => { tab = button.dataset.tab; render(); }));
     document.querySelectorAll('[data-capture]').forEach((button) => button.addEventListener('click', async () => { button.disabled = true; try { await bridge.startCapture(); } catch (error) { toast(error.message); } finally { button.disabled = false; } }));
@@ -198,14 +203,14 @@ async function initHome() {
     const protocol = protocols.find((item) => item.id === document.querySelector('#protocol').value);
     const custom = provider.id === 'custom';
     // 预设服务商的接口格式是确定的，只有自定义服务才需要看到格式选项与格式说明。
-    document.querySelector('.protocol-field').hidden = !custom;
+    toggleHidden(document.querySelector('.protocol-field'), !custom, { distance: 3, duration: 140 });
     document.querySelector('.api-choice-grid').classList.toggle('single', !custom);
     document.querySelector('#provider-hint').textContent = provider.hint;
     const protocolHint = document.querySelector('#protocol-hint');
-    protocolHint.hidden = !custom;
+    toggleHidden(protocolHint, !custom, { distance: 3, duration: 140 });
     protocolHint.textContent = autoProtocol ? `已按地址自动选择「${protocol.name}」。${protocol.hint}` : protocol.hint;
     const note = document.querySelector('#detect-note');
-    note.hidden = !detectedNote;
+    toggleHidden(note, !detectedNote, { distance: 3, duration: 140 });
     note.textContent = detectedNote;
     document.querySelector('#model').placeholder = provider.placeholder;
     let changedOrigin = false;
@@ -227,6 +232,8 @@ async function initHome() {
     event.preventDefault();
     const button = event.target.querySelector('[type="submit"]');
     button.disabled = true;
+    button.classList.add('is-busy');
+    button.setAttribute('aria-busy', 'true');
     const form = readApiForm();
     const next = { ...settings, ...form, baseUrl: form.baseUrl.trim(), model: form.model.trim(), apiKey: form.apiKey.trim(), clearKey, ...readPreferences() };
     try {
@@ -236,7 +243,7 @@ async function initHome() {
       toast(savedMessage());
       if (bridge.native && settings.hasKey) testConnection();
     } catch (error) { toast(error.message); }
-    finally { button.disabled = false; }
+    finally { button.disabled = false; button.classList.remove('is-busy'); button.removeAttribute('aria-busy'); }
   }
   // 保存后替用户试一次：填错地址或密钥当场就知道，不用等第一次提问才发现。
   async function testConnection() {
@@ -253,10 +260,13 @@ async function initHome() {
   function renderApiStatus() {
     const node = document.querySelector('#api-status');
     if (!node) return;
-    node.hidden = !apiStatus;
+    toggleHidden(node, !apiStatus, { distance: 3, duration: 140 });
     if (!apiStatus) return;
+    const changed = node.dataset.kind !== apiStatus.kind;
+    node.dataset.kind = apiStatus.kind;
     node.className = `api-status ${apiStatus.kind}`;
     node.textContent = apiStatus.text;
+    if (changed) textFeedback(node);
     if (apiStatus.retry) {
       const retry = document.createElement('button');
       retry.type = 'button'; retry.className = 'text-button'; retry.textContent = '重新测试';
@@ -264,11 +274,12 @@ async function initHome() {
       node.append(retry);
     }
   }
-  function setPrefStatus(text) { const node = document.querySelector('#pref-status'); if (node) node.textContent = text; }
+  function setPrefStatus(text) { const node = document.querySelector('#pref-status'); if (node) { node.textContent = text; textFeedback(node); } }
   async function savePreferences() {
     const prefs = readPreferences();
     if (!prefs.answerLanguage) return;
-    if (prefs.answerLanguage === (settings.answerLanguage || 'auto') && prefs.systemPrompt === (settings.systemPrompt || '')) { setPrefStatus(AUTO_SAVE); return; }
+    // 没有新改动就不动状态：避免失焦和定时两次触发时，把刚显示的“已保存”又盖回默认文字。
+    if (prefs.answerLanguage === (settings.answerLanguage || 'auto') && prefs.systemPrompt === (settings.systemPrompt || '')) { if (document.querySelector('#pref-status')?.textContent !== '已保存') setPrefStatus(AUTO_SAVE); return; }
     setPrefStatus('正在保存…');
     try { settings = await bridge.saveSettings({ ...settings, ...prefs }); setPrefStatus('已保存'); }
     catch (error) { setPrefStatus('保存失败'); toast(error.message); }
@@ -298,7 +309,7 @@ async function initHome() {
     const disabled = document.querySelector('#mouse-button')?.value === 'none';
     document.querySelectorAll('input[name="mouseMode"]').forEach((input) => { input.disabled = disabled; });
     const row = document.querySelector('#mouse-mode-row');
-    if (row) row.hidden = disabled;
+    if (row) toggleHidden(row, disabled, { distance: 4, duration: 150 });
   }
   async function saveInput() {
     const next = {
@@ -308,14 +319,14 @@ async function initHome() {
       mouseButton: document.querySelector('#mouse-button').value,
       mouseMode: document.querySelector('input[name="mouseMode"]:checked').value,
     };
-    try { settings = await bridge.saveSettings(next); toast(savedMessage()); }
+    try { settings = await bridge.saveSettings(next); toast(savedMessage('input')); }
     catch (error) { toast(error.message); render(); }
   }
   async function recordShortcut() {
     if (recording) return;
     await bridge.setShortcutRecording(true);
     recording = true;
-    const button = document.querySelector('#record-shortcut'); button.classList.add('recording'); button.textContent = '请按组合键…（Esc 取消）';
+    const button = document.querySelector('#record-shortcut'); button.classList.add('recording'); button.textContent = '请按组合键…（Esc 取消）'; textFeedback(button);
     const onKey = (event) => {
       event.preventDefault(); event.stopPropagation();
       if (event.key === 'Escape') return cleanup();
@@ -334,7 +345,7 @@ async function initHome() {
     const cleanup = () => {
       if (!recording) return;
       recording = false; document.removeEventListener('keydown', onKey, true); window.removeEventListener('blur', cleanup);
-      button.classList.remove('recording'); button.innerHTML = `${keycaps(draftShortcut)}<span>修改</span>`;
+      button.classList.remove('recording'); button.innerHTML = `${keycaps(draftShortcut)}<span>修改</span>`; tapFeedback(button);
       stopRecording = null;
       return bridge.setShortcutRecording(false).catch((error) => toast(error.message));
     };

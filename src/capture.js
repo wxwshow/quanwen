@@ -1,6 +1,7 @@
 import { bridge } from './bridge.js';
 import { icon } from './icons.js';
 import { initAppearance } from './appearance.js';
+import { textFeedback, toggleHidden } from './motion.js';
 
 export async function initCapture(app) {
   document.body.classList.add('capture-body');
@@ -23,7 +24,9 @@ export async function initCapture(app) {
       await bridge.finishCapture({ x: bounds.x * state.width / innerWidth, y: bounds.y * state.height / innerHeight, width: bounds.width * state.width / innerWidth, height: bounds.height * state.height / innerHeight });
     } catch (error) {
       submitting = false;
-      alert.hidden = false; alert.textContent = `${error.message} 按 Esc 退出。`;
+      toggleHidden(alert, false, { distance: 4, duration: 150 });
+      alert.textContent = `${error.message} 按 Esc 退出。`;
+      textFeedback(alert);
     }
   }
   function release() { if (!state || released || loading) return; released = true; finish(); }
@@ -35,10 +38,13 @@ export async function initCapture(app) {
     if (!next) { loading = false; return; }
     state = next; start = null; bounds = null; submitting = false; released = false;
     stage.dataset.session = String(state.session ?? 0);
-    box.hidden = true; dimmer.hidden = false; alert.hidden = true;
+    box.hidden = true; dimmer.hidden = false; toggleHidden(alert, true, { distance: 3, duration: 120 });
     tip.classList.remove('quiet');
     tip.querySelector('strong').textContent = state.hold ? '按住唤起键，拖出你想问的区域' : '拖出你想问的区域';
-    tip.querySelector('.capture-tip-sub').textContent = state.hold ? '松开唤起键提问' : '选好后直接提问';
+    const sub = state.hold ? '松开唤起键提问' : '选好后直接提问';
+    // 并入模式要在圈选时就说清楚，免得用户以为开了新对话。
+    tip.querySelector('.capture-tip-sub').textContent = state.append ? `并入当前对话 · ${sub}` : sub;
+    textFeedback(tip);
     image.style.visibility = 'hidden';
     image.src = state.dataUrl;
     try { await image.decode(); } catch {}
@@ -70,7 +76,7 @@ export async function initCapture(app) {
     if (event.button !== 0 || !start) return;
     start = null;
     if (!state.hold) finish();
-    else tip.querySelector('strong').textContent = valid() ? '选区已就绪，松开唤起键即可提问' : '选区太小，请重新拖出一块区域';
+    else { tip.querySelector('strong').textContent = valid() ? '选区已就绪，松开唤起键即可提问' : '选区太小，请重新拖出一块区域'; textFeedback(tip.querySelector('strong')); }
   });
   stage.addEventListener('contextmenu', (event) => { event.preventDefault(); bridge.cancelCapture(); });
   document.addEventListener('keydown', (event) => {

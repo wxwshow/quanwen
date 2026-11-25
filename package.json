@@ -1,8 +1,18 @@
 {
   "name": "quanwen",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "圈问 — 圈一下，接着问。自带 API 的屏幕 AI 助手。",
+  "license": "GPL-3.0-or-later",
+  "author": "wxwshow",
+  "homepage": "https://github.com/wxwshow/quanwen#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wxwshow/quanwen.git"
+  },
+  "bugs": {
+    "url": "https://github.com/wxwshow/quanwen/issues"
+  },
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "node electron/dev.cjs",
