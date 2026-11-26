@@ -48,6 +48,19 @@ npm run pack       # 生成 release/Quanwen-<版本>-win-x64/，双击 Quanwen.e
 npm run preview    # http://127.0.0.1:5173
 ```
 
+## 自动测试与发布
+
+推送到 `main`、提交 PR 或手动运行 Actions 时，Windows 环境会自动执行单元测试、13 项 Playwright UI 测试和原生 Electron 冒烟测试。全部通过后会生成便携版 ZIP 与 SHA-256 校验文件，并保留为 7 天的 Actions 构建产物。
+
+推送 `vX.Y.Z` 格式的标签且全部测试通过后，会自动创建 GitHub Release 并上传这两个文件；标签必须与 `package.json` 中的 `version` 一致，带 `-` 的标签会发布为预发布版。例如 `version` 为 `0.2.1` 时：
+
+```bash
+git tag v0.2.1
+git push origin v0.2.1
+```
+
+当前便携版未做代码签名，Windows SmartScreen 可能提示未知发布者；下载后请核对 Release 提供的 SHA-256 校验值。
+
 ## 连接你自己的模型
 
 设置 → 模型与 API：选择预设或自定义，填写 Base URL、模型 ID 与 API Key。
@@ -70,7 +83,7 @@ npm run preview    # http://127.0.0.1:5173
 
 ```bash
 npm test             # 单元测试：协议转换、系统提示词、快捷键解析、输入校验、配置串行写入等
-npm run test:ui      # 8 项 Playwright UI 用例（Edge）
+npm run test:ui      # 13 项 Playwright UI 用例（Edge）
 npm run test:desktop # 原生 Electron 全流程冒烟：加密存 Key、跨域换 Key 防护、四协议本机模拟、圈选计时、外观持久化
 ```
 
@@ -92,8 +105,10 @@ src/                 渲染层：开始页 / 设置 / 圈选 / 对话，原生 E
   markdown.js        安全的轻量 Markdown 渲染
   ui.js              各窗口共用的提示条、窗口按钮、复制
   appearance.js      主题与字号的实时应用
+  motion.js          统一动效、可打断过渡与减少动态效果支持
 scripts/pack-portable.cjs  免安装便携版打包
 tests/               单元、Playwright UI、原生桌面冒烟
+.github/workflows/   Windows 自动测试、便携版打包与 Release 发布
 ```
 
 ## 构建说明

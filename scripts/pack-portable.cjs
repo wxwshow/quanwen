@@ -38,14 +38,18 @@ for (const file of fs.readdirSync(path.join(root, 'electron'))) {
 }
 for (const file of ['providers.json', 'rules.json']) copy(path.join('src', file));
 fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({
-  name: pkg.name, version: pkg.version, description: pkg.description, main: pkg.main, private: true,
+  name: pkg.name, version: pkg.version, description: pkg.description, main: pkg.main, license: pkg.license, private: true,
 }, null, 2));
+fs.copyFileSync(path.join(root, 'LICENSE'), path.join(out, 'LICENSE'));
 fs.writeFileSync(path.join(out, '使用说明.txt'), [
   '圈问 Quanwen 便携版',
   '',
   '双击 Quanwen.exe 启动，无需安装。整个文件夹可以放到任意位置或 U 盘。',
   '设置与加密后的 API Key 保存在当前 Windows 用户的 %APPDATA% 目录，与文件夹位置无关。',
   '需要 Windows 10/11 x64。',
+  '',
+  '开源协议：GNU GPL v3.0 or later，完整条款见随附 LICENSE。',
+  `源代码与更新：${pkg.repository.url.replace(/^git\+/, '').replace(/\.git$/, '')}`,
   '',
 ].join('\r\n'));
 
