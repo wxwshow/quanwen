@@ -16,8 +16,8 @@ function fail(message) {
 if (process.platform !== 'win32') fail('便携版打包仅支持 Windows。');
 
 let runtime;
-try { runtime = path.join(path.dirname(require.resolve('electron/package.json', { paths: [root] })), 'dist'); }
-catch { fail('未找到 Electron，请先执行 npm install。'); }
+try { runtime = path.dirname(require('electron')); }
+catch { fail('Electron 运行时不完整，请检查网络后重新执行 npm run pack。'); }
 if (!fs.existsSync(path.join(runtime, 'electron.exe'))) fail('Electron 运行时不完整，请重新执行 npm install。');
 for (const file of ['dist/index.html', 'assets/Quanwen.MouseHook.exe', 'assets/Quanwen.ScreenGrab.exe']) {
   if (!fs.existsSync(path.join(root, file))) fail(`缺少 ${file}，请先执行 npm run build。`);
