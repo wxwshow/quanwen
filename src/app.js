@@ -99,9 +99,13 @@ async function initHome() {
     }
   });
 
-  // 悬浮岛尺寸变化（窄屏、字号调整）后液态透镜直接重定位，不产生滑动动画。
-  const navObserver = new ResizeObserver(() => moveIndicator(navIndicator, app.querySelector('.nav-item.active'), { duration: 0 }));
+  // 悬浮岛尺寸变化（窄屏、字号调整、字体加载）后液态透镜直接重定位，不产生滑动动画。
+  const snapNavIndicator = () => moveIndicator(navIndicator, app.querySelector('.nav-item.active'), { duration: 0 });
+  const navObserver = new ResizeObserver(snapNavIndicator);
   navObserver.observe(app.querySelector('.nav-dock nav'));
+  app.querySelectorAll('.nav-item').forEach((item) => navObserver.observe(item));
+  window.addEventListener('resize', snapNavIndicator, { passive: true });
+  document.fonts?.ready?.then(snapNavIndicator);
   const syncScrollTitle = () => document.documentElement.classList.toggle('is-scrolled', window.scrollY > 12);
   window.addEventListener('scroll', syncScrollTitle, { passive: true });
   syncScrollTitle();

@@ -33,7 +33,7 @@ export async function initChat(app) {
   let conversation = state.messages || [];
   // 滚动跟随：followMode 区分“用户上翻阅读”与“程序贴底”。autoScroll 标记程序滚动窗口，
   // 期间的 scroll 事件不算用户意图；用户 wheel/touch/按键上翻立即解除。
-  let followMode = true, autoScroll = false, autoScrollTimer = 0;
+  let followMode = true, autoScroll = false, smoothScroll = false, autoScrollTimer = 0;
   let renderController = null, autosizeFrame = 0;
   const viewTimers = new Set();
   const later = (fn, ms) => { const timer = setTimeout(() => { viewTimers.delete(timer); fn(); }, ms); viewTimers.add(timer); return timer; };
@@ -56,7 +56,7 @@ export async function initChat(app) {
     const { signal } = renderController;
     for (const timer of viewTimers) clearTimeout(timer);
     viewTimers.clear();
-    clearTimeout(autoScrollTimer); autoScroll = false; followMode = true;
+    clearTimeout(autoScrollTimer); autoScroll = false; smoothScroll = false; followMode = true;
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     if (autosizeFrame) { cancelAnimationFrame(autosizeFrame); autosizeFrame = 0; }
     app.innerHTML = `<section class="chat-window liquid-slab" data-specular><span class="chat-aura-rim" aria-hidden="true"></span>
@@ -99,12 +99,13 @@ export async function initChat(app) {
     // 滚动跟随与“回到底部”：只在用户上翻时出现，点击平滑回底并把焦点还给输入框。
     const scrollNode = scroller();
     scrollNode.addEventListener('scroll', syncFollow, { signal, passive: true });
+    scrollNode.addEventListener('scrollend', () => { if (autoScroll && smoothScroll) { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); syncFollow(); } }, { signal, passive: true });
     scrollNode.addEventListener('wheel', (event) => {
-      if (event.deltaY < 0) { autoScroll = false; clearTimeout(autoScrollTimer); followMode = false; syncFollow(); }
+      if (event.deltaY < 0) { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); followMode = false; syncFollow(); }
     }, { signal, passive: true });
-    scrollNode.addEventListener('touchmove', () => { autoScroll = false; clearTimeout(autoScrollTimer); }, { signal, passive: true });
+    scrollNode.addEventListener('touchmove', () => { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); }, { signal, passive: true });
     scrollNode.addEventListener('keydown', (event) => {
-      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { autoScroll = false; clearTimeout(autoScrollTimer); followMode = false; }
+      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); followMode = false; }
     }, { signal });
     document.querySelector('#back-to-bottom').addEventListener('click', () => {
       followMode = true;
@@ -215,8 +216,10 @@ export async function initChat(app) {
       autosizeFrame = 0;
       const input = q();
       if (!input) return;
+      const prevHeight = input.offsetHeight;
       input.style.height = 'auto';
       input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+      if (input.offsetHeight !== prevHeight && followMode) scrollToBottom();
     });
   }
   function undoStroke() {
@@ -315,19 +318,22 @@ export async function initChat(app) {
 
   const scroller = () => document.querySelector('#chat-scroll');
   const nearBottom = () => { const c = scroller(); return !c || c.scrollHeight - c.scrollTop - c.clientHeight < FOLLOW_THRESHOLD; };
-  // 程序贴底：autoScroll 窗口内的 scroll 事件不视为用户上翻；平滑滚动窗口更长。
+  // 程序贴底：autoScroll 窗口内的 scroll 事件不视为用户上翻；平滑滚动期间持续保活直到 scrollend 或到达底部。
   function scrollToBottom(smooth = false) {
     const c = scroller(); if (!c) return;
     const animated = smooth && !prefersReducedMotion();
-    autoScroll = true; clearTimeout(autoScrollTimer);
-    autoScrollTimer = setTimeout(() => { autoScroll = false; }, animated ? 600 : 90);
+    autoScroll = true; smoothScroll = animated; clearTimeout(autoScrollTimer);
+    autoScrollTimer = setTimeout(() => { autoScroll = false; smoothScroll = false; }, animated ? 1200 : 120);
     c.scrollTo({ top: c.scrollHeight, behavior: animated ? 'smooth' : 'auto' });
   }
   function syncFollow() {
     const button = document.querySelector('#back-to-bottom');
     if (nearBottom()) {
-      followMode = true; autoScroll = false; clearTimeout(autoScrollTimer);
+      followMode = true; autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer);
       if (button) toggleHidden(button, true, { distance: 6, duration: 140, scale: 0.9 });
+    } else if (autoScroll && smoothScroll) {
+      clearTimeout(autoScrollTimer);
+      autoScrollTimer = setTimeout(() => { autoScroll = false; smoothScroll = false; }, 320);
     } else if (!autoScroll) {
       followMode = false;
       if (button) toggleHidden(button, false, { distance: 6, duration: 240, scale: 0.9, spring: true });

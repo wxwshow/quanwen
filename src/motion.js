@@ -171,13 +171,18 @@ export function moveIndicator(indicator, target, { duration = 360 } = {}) {
   indicator.getAnimations().filter((animation) => animation.id === 'motion-indicator').forEach((animation) => animation.cancel());
   const toWidth = `${target.offsetWidth}px`;
   const toTranslate = `${x}px ${y}px`;
-  const hasPrev = fromTranslate && fromTranslate !== 'none' && fromWidth && parseFloat(fromWidth) > 0;
-  const startTranslate = hasPrev ? fromTranslate : toTranslate;
-  const startWidth = hasPrev ? fromWidth : toWidth;
+  const parsedW = parseFloat(fromWidth);
+  const hasPrev = Boolean(fromTranslate && fromTranslate !== 'none' && Number.isFinite(parsedW) && parsedW > 0);
+  const prevParts = hasPrev ? fromTranslate.trim().split(/\s+/).map(parseFloat) : [];
+  const prevX = Number.isFinite(prevParts[0]) ? prevParts[0] : x;
+  const prevY = Number.isFinite(prevParts[1]) ? prevParts[1] : 0;
+  const startTranslate = hasPrev ? `${prevX}px ${prevY}px` : toTranslate;
+  const startWidth = hasPrev ? `${parsedW}px` : toWidth;
   indicator.style.width = toWidth;
   indicator.style.height = `${target.offsetHeight}px`;
   indicator.style.translate = toTranslate;
-  if (prefersReducedMotion() || duration <= 0 || (startTranslate === toTranslate && startWidth === toWidth)) return null;
+  const unchanged = !hasPrev || (Math.abs(prevX - x) < 0.5 && Math.abs(prevY - y) < 0.5 && Math.abs(parsedW - target.offsetWidth) < 0.5);
+  if (prefersReducedMotion() || duration <= 0 || unchanged) return null;
   const animation = indicator.animate(
     [{ translate: startTranslate, width: startWidth }, { translate: toTranslate, width: toWidth }],
     { duration, easing: EASE_SPRING },

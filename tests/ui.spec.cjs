@@ -702,7 +702,9 @@ test('back-to-bottom appears only when reading up, never yanks during streaming,
   const before = await scroller.evaluate((node) => node.scrollTop);
   await page.waitForTimeout(350);
   const after = await scroller.evaluate((node) => node.scrollTop);
-  expect(Math.abs(after - before)).toBeLessThan(8);
+  // 滚轮惯性可能继续向上滑，但流式输出绝不能把视图向下拽回底部
+  expect(after).toBeLessThanOrEqual(before + 8);
+  expect(await scroller.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeGreaterThan(100);
   // 点击回到底部：平滑到底、按钮隐藏、焦点回输入框
   await page.locator('#back-to-bottom').click();
   await expect(page.locator('#back-to-bottom')).toBeHidden();

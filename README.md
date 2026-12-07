@@ -6,11 +6,11 @@
 
 | 浅色开始页 | 深色外观与字号 |
 | --- | --- |
-| ![开始页](docs/screenshots/home.png) | ![外观](docs/screenshots/appearance-dark.png) |
+| ![开始页](docs/screenshots/v0.3-home.png) | ![外观](docs/screenshots/v0.3-appearance-dark.png) |
 
 | 悬浮对话与追问 | 国内服务商预设 |
 | --- | --- |
-| ![对话](docs/screenshots/chat.png) | ![预设](docs/screenshots/api-presets.png) |
+| ![对话](docs/screenshots/v0.3-chat.png) | ![预设](docs/screenshots/v0.3-api-presets.png) |
 
 ## 功能
 
