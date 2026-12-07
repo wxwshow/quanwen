@@ -3,7 +3,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { normalizeConfig, streamChat } = require('./api.cjs');
 const { parseShortcut, validateInputSettings } = require('./input.cjs');
-const { rules, clampFontSize, validTheme, normalizePreferences, buildSystemPrompt, compactHistory } = require('./settings.cjs');
+const { rules, clampFontSize, validTheme, normalizePreferences, buildSystemPrompt, prepareChatMessages } = require('./settings.cjs');
 const { createConfigStore } = require('./config-store.cjs');
 const { createScreenGrab } = require('./screen-grab.cjs');
 
@@ -39,7 +39,7 @@ const configStore = () => store || (store = createConfigStore(path.join(app.getP
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const publicSettings = () => ({ ...settings, hasKey: Boolean(encryptedKey), native: true, inputReady, notice: startupNotice });
 const resolvedTheme = () => settings.theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : settings.theme;
-const WINDOW_BACKGROUND = { light: '#F0F4F9', dark: '#131314' };
+const WINDOW_BACKGROUND = { light: '#ECF2FA', dark: '#0C1018' };
 
 function send(win, name, data) {
   if (win && !win.isDestroyed()) win.webContents.send(name, data);
@@ -83,7 +83,7 @@ function notify(message) {
 
 function syncWindowBackgrounds() {
   const background = WINDOW_BACKGROUND[resolvedTheme()];
-  for (const win of [mainWindow, chatWindow]) if (win && !win.isDestroyed()) win.setBackgroundColor(background);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(background);
 }
 
 function broadcastSettings() {
@@ -94,8 +94,12 @@ function broadcastSettings() {
 nativeTheme.on('updated', syncWindowBackgrounds);
 
 function makeWindow(view, options) {
+  const isTransparent = view === 'chat';
   const win = new BrowserWindow({
-    backgroundColor: WINDOW_BACKGROUND[resolvedTheme()], show: false, frame: false,
+    ...(isTransparent
+      ? { transparent: true, backgroundColor: '#00000000', hasShadow: false, roundedCorners: false }
+      : { backgroundColor: WINDOW_BACKGROUND[resolvedTheme()] }),
+    show: false, frame: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
     ...options,
   });
@@ -280,7 +284,7 @@ function finishCapture(bounds) {
   capture = null;
   endOverlay();
   const area = display.workArea;
-  const winWidth = Math.min(460, area.width), winHeight = Math.min(700, area.height);
+  const winWidth = Math.min(476, area.width), winHeight = Math.min(716, area.height);
   const targetX = display.bounds.x + x + width + 14;
   const leftX = display.bounds.x + x - winWidth - 14;
   const px = targetX + winWidth <= area.x + area.width ? targetX : leftX >= area.x ? leftX : area.x + area.width - winWidth;
@@ -409,18 +413,23 @@ async function saveAppearance(input) {
 async function sendChat(payload) {
   if (request) throw new Error('请等待当前回答结束。');
   if (!hasChat()) throw new Error('请先圈选一块屏幕区域。');
-  if (typeof payload?.text !== 'string' || !payload.text.trim() || payload.text.length > rules.questionMax) throw new Error(`请输入不超过 ${rules.questionMax} 字的问题。`);
+  const sentImage = pendingImage;
+  if (typeof payload?.text !== 'string' || payload.text.length > rules.questionMax || (!sentImage && !payload.text.trim())) {
+    throw new Error(sentImage ? `问题不能超过 ${rules.questionMax} 字。` : `请输入不超过 ${rules.questionMax} 字的问题。`);
+  }
   if (!encryptedKey || !settings.baseUrl || !settings.model) throw new Error('请先在设置中填写 API 地址、密钥和支持图片的模型。');
   if (chatMessages.length >= rules.conversationMax) throw new Error('这段对话已到长度上限，请清空（可撤销）后继续。');
-  const sentImage = pendingImage;
-  let content = payload.text.trim();
+  const trimmed = payload.text.trim();
+  let content = trimmed;
   if (sentImage) {
     let image = sentImage.dataUrl;
     if (payload.image) {
       if (typeof payload.image !== 'string' || payload.image.length > MAX_IMAGE_PAYLOAD || !IMAGE_PAYLOAD.test(payload.image)) throw new Error('标注图片无效或过大。');
       image = payload.image;
     }
-    content = [{ type: 'text', text: content }, { type: 'image_url', image_url: { url: image } }];
+    content = trimmed
+      ? [{ type: 'text', text: trimmed }, { type: 'image_url', image_url: { url: image } }]
+      : [{ type: 'image_url', image_url: { url: image } }];
   }
   const user = { role: 'user', content };
   const controller = new AbortController();
@@ -442,8 +451,10 @@ async function sendChat(payload) {
   try {
     const apiKey = safeStorage.decryptString(Buffer.from(encryptedKey, 'base64'));
     await streamChat({
-      // 只把最近几张截图的原图发给模型，更早的换成文字说明，追问不会越来越慢、越来越贵。
-      config: settings, apiKey, messages: compactHistory([...chatMessages, user], rules.image.maxInContext), system: buildSystemPrompt(settings), signal: controller.signal,
+      // 只把最近几张截图的原图发给模型，更早的换成文字说明；不打字直接发图时自动补兼容各接口的引导语。
+      config: settings, apiKey,
+      messages: prepareChatMessages([...chatMessages, user], { keep: rules.image.maxInContext, hasSystemPrompt: Boolean(settings.systemPrompt?.trim()) }),
+      system: buildSystemPrompt(settings), signal: controller.signal,
       onDelta: (text) => { touch(); answer += text; send(chatWindow, 'chat:delta', { text, version: active.version }); },
     });
     commit();

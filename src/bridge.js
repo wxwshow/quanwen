@@ -2,7 +2,31 @@ import { providers, protocols } from './providers.json';
 import { rules, clampFontSize, validTheme, validLanguage } from './rules.js';
 
 const DEFAULTS = { baseUrl: '', model: '', provider: 'custom', protocol: 'openai', hasKey: false, shortcut: 'Control+Shift+Space', keyboardMode: 'tap', mouseButton: 'none', mouseMode: 'hold', fontSize: rules.fontSize.default, theme: rules.defaultTheme, systemPrompt: '', answerLanguage: 'auto', native: false, inputReady: false };
-let demoSettings = { ...DEFAULTS, ...JSON.parse(sessionStorage.getItem('quanwen-preview-settings') || '{}') };
+// 预览设置严格白名单：历史 sessionStorage 可能被污染（如 apiKey / encryptedKey），
+// 加载与每次持久化前都只保留下列非敏感字段，敏感字段一律丢弃，绝不写回。
+const PERSISTED_STRING_FIELDS = ['baseUrl', 'model', 'provider', 'protocol', 'shortcut', 'keyboardMode', 'mouseButton', 'mouseMode', 'theme', 'systemPrompt', 'answerLanguage'];
+function sanitizePreviewSettings(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const clean = {};
+  for (const field of PERSISTED_STRING_FIELDS) if (typeof source[field] === 'string') clean[field] = source[field];
+  if (typeof source.hasKey === 'boolean') clean.hasKey = source.hasKey && typeof source.baseUrl === 'string' && Boolean(source.baseUrl);
+  if (source.fontSize != null && Number.isFinite(Number(source.fontSize))) clean.fontSize = clampFontSize(source.fontSize);
+  return clean;
+}
+const readStoredSettings = () => { try { return JSON.parse(sessionStorage.getItem('quanwen-preview-settings') || '{}'); } catch { return {}; } };
+const storedRawSettings = sessionStorage.getItem('quanwen-preview-settings');
+const initialSettings = sanitizePreviewSettings(readStoredSettings());
+let demoSettings = { ...DEFAULTS, ...initialSettings };
+// 加载即清洗：历史存储含白名单外字段（如 apiKey / encryptedKey）或非法 JSON 时，
+// 立即只写回白名单结果，不等用户首次保存。
+if (storedRawSettings !== null && storedRawSettings !== JSON.stringify(initialSettings)) sessionStorage.setItem('quanwen-preview-settings', JSON.stringify(initialSettings));
+// 唯一的持久化出口：内存态与 sessionStorage 都只包含白名单字段。
+const commitSettings = (next) => {
+  demoSettings = { ...DEFAULTS, ...sanitizePreviewSettings(next) };
+  sessionStorage.setItem('quanwen-preview-settings', JSON.stringify(sanitizePreviewSettings(demoSettings)));
+  emit('settings', demoSettings);
+  return demoSettings;
+};
 const listeners = new Map();
 const on = (name, callback) => {
   if (!listeners.has(name)) listeners.set(name, new Set());
@@ -56,18 +80,12 @@ const preview = {
     const { apiKey, clearKey, fontSize: _fontSize, theme: _theme, ...safe } = input;
     if (demoSettings.hasKey && !apiKey && !clearKey && input.baseUrl && new URL(input.baseUrl).origin !== new URL(demoSettings.baseUrl).origin) throw new Error('API 地址已更换，请填写该服务的密钥，或移除已存密钥后保存。');
     if (demoSettings.hasKey && !clearKey && (!input.baseUrl || !input.model)) throw new Error('请填写 API 地址和模型名称，或移除已存密钥。');
-    demoSettings = { ...demoSettings, ...safe, systemPrompt, answerLanguage: validLanguage(input.answerLanguage ?? demoSettings.answerLanguage), hasKey: Boolean(apiKey || (!clearKey && demoSettings.hasKey)) };
-    sessionStorage.setItem('quanwen-preview-settings', JSON.stringify(demoSettings));
-    emit('settings', demoSettings);
-    return demoSettings;
+    return commitSettings({ ...demoSettings, ...safe, systemPrompt, answerLanguage: validLanguage(input.answerLanguage ?? demoSettings.answerLanguage), hasKey: Boolean(apiKey || (!clearKey && demoSettings.hasKey)) });
   },
   saveAppearance: async (input) => {
     const fontSize = clampFontSize(input?.fontSize, demoSettings.fontSize);
     const theme = validTheme(input?.theme, demoSettings.theme);
-    demoSettings = { ...demoSettings, fontSize, theme };
-    sessionStorage.setItem('quanwen-preview-settings', JSON.stringify(demoSettings));
-    emit('settings', demoSettings);
-    return demoSettings;
+    return commitSettings({ ...demoSettings, fontSize, theme });
   },
   startCapture: async (options) => {
     if (options?.append === true) sessionStorage.setItem(KEYS.appendNext, '1'); else sessionStorage.removeItem(KEYS.appendNext);
@@ -96,7 +114,11 @@ const preview = {
   },
   sendChat: async ({ text, image }) => {
     const pending = read(KEYS.image);
+    const trimmed = typeof text === 'string' ? text.trim() : '';
     if (!pending && !read(KEYS.messages, []).length) throw new Error('请先圈选一块屏幕区域。');
+    if (typeof text !== 'string' || text.length > rules.questionMax || (!pending && !trimmed)) {
+      throw new Error(pending ? `问题不能超过 ${rules.questionMax} 字。` : `请输入不超过 ${rules.questionMax} 字的问题。`);
+    }
     if (read(KEYS.messages, []).length >= rules.conversationMax) throw new Error('这段对话已到长度上限，请清空（可撤销）后继续。');
     stopped = false;
     const version = chatVersion;
@@ -110,7 +132,9 @@ const preview = {
     }
     if (answer && version === chatVersion) {
       const messages = read(KEYS.messages, []);
-      const content = pending ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: image || pending.dataUrl } }] : text;
+      const content = pending
+        ? (trimmed ? [{ type: 'text', text: trimmed }, { type: 'image_url', image_url: { url: image || pending.dataUrl } }] : [{ type: 'image_url', image_url: { url: image || pending.dataUrl } }])
+        : trimmed;
       messages.push({ role: 'user', content }, { role: 'assistant', content: answer });
       write(KEYS.messages, messages);
       if (pending) { write(KEYS.last, pending); sessionStorage.removeItem(KEYS.image); }

@@ -15,6 +15,8 @@ export function initAppearance(initial) {
     if (themeChanged) root.classList.add('theme-switch');
     root.dataset.theme = theme;
     root.style.fontSize = `${current.fontSize}px`;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0C1018' : '#ECF2FA');
     appliedTheme = theme;
     if (themeChanged) {
       void root.offsetWidth;
@@ -24,4 +26,8 @@ export function initAppearance(initial) {
   apply();
   bridge.onSettings((next) => { current = { fontSize: clampFontSize(next.fontSize), theme: validTheme(next.theme) }; apply(); });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', apply);
+  // macOS 窗口失焦态：失去焦点时侧栏高亮与主强调色自然柔和退灰
+  const syncFocus = () => document.documentElement.classList.toggle('window-inactive', !document.hasFocus());
+  window.addEventListener('focus', syncFocus);
+  window.addEventListener('blur', syncFocus);
 }

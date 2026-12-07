@@ -23,7 +23,16 @@ const paths = {
   trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.6 0 2.4-1 2.4-2.2 0-1.4-1-2-1-3.2 0-1.2 1-2.1 2.3-2.1H18a3.5 3.5 0 0 0 3-3.5C21 6.2 17 3 12 3z"/><path d="M7.8 10.2h.01M11 7.3h.01M15.2 8.6h.01"/>',
+  arrowDown: '<path d="M12 5v14m6-6-6 6-6-6"/>',
+  chevronRight: '<path d="m9 6 6 6-6 6"/>',
+  chevronsUpDown: '<path d="m8 9 4-4 4 4M8 15l4 4 4-4"/>',
 };
-export const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.spark}</svg>`;
+// Gemini 四角星芒：凹边四角星 + 蓝紫渐变填充。渐变 ID 每次生成唯一值，避免同页多个实例互相引用。
+let gradientSerial = 0;
+const geminiIcon = (cls) => {
+  const id = `qw-gemini-${++gradientSerial}`;
+  return `<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><defs><linearGradient id="${id}" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse"><stop style="stop-color:var(--brand)"/><stop offset=".52" style="stop-color:var(--spark-mid)"/><stop offset="1" style="stop-color:var(--accent)"/></linearGradient></defs><path fill="url(#${id})" d="M12 2c.8 5.2 4.8 9.2 10 10-5.2.8-9.2 4.8-10 10-.8-5.2-4.8-9.2-10-10 5.2-.8 9.2-4.8 10-10z"/></svg>`;
+};
+export const icon = (name, cls = '') => name === 'gemini' ? geminiIcon(cls) : `<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths[name] || paths.spark}</svg>`;
 export const escapeHTML = (text = '') => String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const shortcutLabel = (value) => value.replace('Control', 'Ctrl').replace('Space', '空格').replace('Super', 'Win').split('+');

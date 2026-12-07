@@ -1,6 +1,6 @@
 {
   "name": "quanwen",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "description": "圈问 — 圈一下，接着问。自带 API 的屏幕 AI 助手。",
   "license": "GPL-3.0-or-later",

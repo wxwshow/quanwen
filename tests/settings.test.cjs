@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { rules, clampFontSize, validTheme, normalizePreferences, buildSystemPrompt, compactHistory, OMITTED_IMAGE } = require('../electron/settings.cjs');
+const { rules, clampFontSize, validTheme, normalizePreferences, buildSystemPrompt, compactHistory, prepareChatMessages, OMITTED_IMAGE, IMAGE_ONLY_PROMPT } = require('../electron/settings.cjs');
 const { createConfigStore } = require('../electron/config-store.cjs');
 
 test('appearance rules come from the shared rules file', () => {
@@ -64,4 +64,28 @@ test('compactHistory keeps only the newest screenshots and replaces older ones w
   const single = [shot(9)];
   assert.equal(compactHistory(single, 3)[0], single[0]);
   assert.ok(rules.image.maxInContext >= 1 && rules.image.maxInContext <= 4);
+});
+
+test('prepareChatMessages adds a compatible fallback prompt for image-only turns without mutating history', () => {
+  const imageOnly = (n) => ({ role: 'user', content: [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${n}` } }] });
+  const answer = (n) => ({ role: 'assistant', content: `回答 ${n}` });
+  const history = [imageOnly(1), answer(1), imageOnly(2), answer(2), imageOnly(3)];
+  const snapshot = JSON.stringify(history);
+
+  const defaultPrepared = prepareChatMessages(history, { keep: 2, hasSystemPrompt: false });
+  assert.equal(JSON.stringify(history), snapshot, 'input must not be mutated');
+  assert.deepEqual(defaultPrepared[0].content, [{ type: 'text', text: OMITTED_IMAGE }]);
+  assert.equal(defaultPrepared[2].content[0].text, IMAGE_ONLY_PROMPT.followUp);
+  assert.equal(defaultPrepared[2].content[1].type, 'image_url');
+  assert.equal(defaultPrepared[4].content[0].text, IMAGE_ONLY_PROMPT.followUp);
+
+  const firstDefault = prepareChatMessages([imageOnly(1)], { keep: 2, hasSystemPrompt: false });
+  assert.equal(firstDefault[0].content[0].text, IMAGE_ONLY_PROMPT.first);
+
+  const withSystem = prepareChatMessages([imageOnly(1), answer(1), imageOnly(2)], { keep: 2, hasSystemPrompt: true });
+  assert.equal(withSystem[0].content[0].text, IMAGE_ONLY_PROMPT.firstWithSystem);
+  assert.equal(withSystem[2].content[0].text, IMAGE_ONLY_PROMPT.followUpWithSystem);
+
+  const withText = [{ role: 'user', content: [{ type: 'text', text: '翻译一下' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AA==' } }] }];
+  assert.equal(prepareChatMessages(withText, { keep: 2 })[0], withText[0]);
 });

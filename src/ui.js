@@ -16,7 +16,7 @@ export function toast(message, options = {}) {
     if (node.classList.contains('is-leaving')) return;
     clearTimeout(timer);
     node.classList.add('is-leaving');
-    animateOut(node, { duration: 140, onFinish: () => { node.remove(); run?.(); } });
+    animateOut(node, { distance: 4, duration: 140, scale: 0.96, onFinish: () => { node.remove(); run?.(); } });
   };
   let timer = 0, remaining = options.duration ?? (options.action ? 7000 : 4000), startedAt = Date.now(), paused = false;
   let hovered = false, focused = false;
@@ -49,7 +49,7 @@ export function toast(message, options = {}) {
     node.append(button);
   }
   document.body.append(node);
-  animateIn(node, { distance: document.body.classList.contains('chat-body') ? -6 : 6, duration: 180 });
+  animateIn(node, { distance: document.body.classList.contains('chat-body') ? -8 : 8, duration: 260, scale: 0.95, spring: true });
   schedule();
 }
 

@@ -6,9 +6,23 @@ const http = require('node:http');
 
 const root = path.join(__dirname, '..');
 const probe = path.join(root, 'artifacts', 'InputProbe.exe');
+// 最近一次注入的有界诊断快照（不含任何密钥或用户数据）。
+let lastProbe = null;
 const sendInput = (event) => {
-  const result = spawnSync(probe, [event], { windowsHide: true });
-  if (result.status !== 0) throw new Error(`Native input probe failed: ${event}`);
+  const result = spawnSync(probe, [event], { windowsHide: true, timeout: 5000 });
+  lastProbe = { event, status: result.status, signal: result.signal, error: result.error?.message || '', stderr: String(result.stderr || '').slice(0, 200) };
+  if (result.error || result.signal || result.status !== 0) {
+    throw new Error(`Native input probe failed: ${event} (status=${result.status}, signal=${result.signal || 'none'}, error=${lastProbe.error || 'none'}, stderr=${lastProbe.stderr || 'empty'})`);
+  }
+};
+// 按测试自身 Electron 主进程 PID 统计 Hook 子进程：旧代次被 kill 后应只剩当前一个实例。
+// 机器上可能同时运行正式应用（各有其 Hook），全名计数会误报，故按父进程过滤；-1 表示观测本身失败。
+const hookProcessCount = (parentPid) => {
+  if (!Number.isInteger(parentPid)) return -1;
+  const result = spawnSync('powershell', ['-NoProfile', '-Command', `@(Get-CimInstance Win32_Process -Filter "Name='Quanwen.MouseHook.exe'" | Where-Object { $_.ParentProcessId -eq ${parentPid} }).Count`], { windowsHide: true, timeout: 8000, encoding: 'utf8' });
+  if (result.error || result.signal || result.status !== 0) return -1;
+  const count = Number(String(result.stdout || '').trim());
+  return Number.isInteger(count) ? count : -1;
 };
 
 (async () => {
@@ -48,6 +62,7 @@ const sendInput = (event) => {
     const home = await app.firstWindow();
     await expect(home.getByRole('button', { name: '开始圈选', exact: true })).toBeVisible();
     userData = await app.evaluate(({ app }) => app.getPath('userData'));
+    const electronPid = await app.evaluate(() => process.pid);
     const initial = await home.evaluate(() => window.quanwen.getSettings());
     expect(initial.inputReady).toBe(true);
     expect(initial.notice).toBe('');
@@ -92,13 +107,40 @@ const sendInput = (event) => {
       const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
       global.testCover = new BrowserWindow({ ...display.bounds, frame: false, backgroundColor: '#e9efe4', webPreferences: { nodeIntegration: false, contextIsolation: true } });
       await global.testCover.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<html><body style="font:28px sans-serif;background:#e9efe4;color:#355641;padding:80px"><h1>圈问 · 本机交互测试</h1><p>这是受控测试窗口，不包含用户资料。</p><p>Screen capture and local API integration test.</p></body></html>'));
+      // 等待 cover 真正获得焦点（focus 事件唤醒 + isFocused 复核），有界 5s；避免在窗口激活过渡期注入全局按键。
+      const focused = new Promise((resolve) => global.testCover.once('focus', resolve));
       global.testCover.show(); global.testCover.focus();
+      const deadline = Date.now() + 5000;
+      while (!global.testCover.isFocused() && Date.now() < deadline) await Promise.race([focused, new Promise((resolve) => setTimeout(resolve, 50))]);
+      if (!global.testCover.isFocused()) throw new Error('Test cover window did not gain focus within 5s.');
     });
+
+    // 就绪门：最后一次 saveSettings 会重启 MouseHook（inputReady 先置 false，新代次装好钩子后才置 true），
+    // 注入前有界复查当前代次 ready 与生效配置，并确认旧代次进程已退出（只剩一个 Hook 实例）。
+    await expect.poll(async () => (await home.evaluate(() => window.quanwen.getSettings())).inputReady, { timeout: 5000, intervals: [100] }).toBe(true);
+    const preInjection = await home.evaluate(() => window.quanwen.getSettings());
+    expect(preInjection.shortcut).toBe('F8');
+    expect(preInjection.keyboardMode).toBe('hold');
+    expect(preInjection.notice).toBe('');
+    await expect.poll(() => hookProcessCount(electronPid), { timeout: 6000, intervals: [200], message: '测试主进程的 MouseHook 子进程数未收敛到 1（旧代次未退出或当前代次缺失）' }).toBe(1);
 
     const firstWindow = app.waitForEvent('window');
     sendInput('key-down');
     const coldStart = Date.now();
-    const overlay = await firstWindow;
+    let overlay;
+    try {
+      overlay = await Promise.race([
+        firstWindow,
+        new Promise((resolve, reject) => { setTimeout(() => reject(new Error('cold-start overlay timeout')), 30000).unref(); }),
+      ]);
+    } catch (error) {
+      // 首次 key-down→overlay 失败：不重发按键，立即收集有界、无密钥/无 userData 的诊断后失败。
+      const diag = { elapsedMs: Date.now() - coldStart, lastProbe, hookProcesses: hookProcessCount(electronPid), rendererErrors: rendererErrors.slice(0, 5) };
+      try { diag.windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((win) => ({ title: win.getTitle(), visible: win.isVisible(), focused: win.isFocused() }))); } catch (e) { diag.windows = 'unavailable: ' + e.message; }
+      try { diag.cover = await app.evaluate(() => (global.testCover && !global.testCover.isDestroyed()) ? { visible: global.testCover.isVisible(), focused: global.testCover.isFocused() } : null); } catch (e) { diag.cover = 'unavailable: ' + e.message; }
+      try { const state = await home.evaluate(() => window.quanwen.getSettings()); diag.input = { inputReady: state.inputReady, shortcut: state.shortcut, keyboardMode: state.keyboardMode, notice: state.notice }; } catch (e) { diag.input = 'unavailable: ' + e.message; }
+      throw new Error(`First F8 injection produced no overlay window: ${error.message}. Diagnostics: ${JSON.stringify(diag)}`);
+    }
     let captureSession = 0;
     const captureReady = async () => {
       await expect.poll(async () => overlay.evaluate(async () => (await window.quanwen.getCapture())?.session ?? 0), { intervals: [10] }).toBeGreaterThan(captureSession);
@@ -213,7 +255,9 @@ const sendInput = (event) => {
     expect(rendererErrors).toEqual([]);
     console.log('PASS: native launch, encrypted key, cross-origin key protection, protocol persistence, appearance persistence and live font scaling, keyboard/mouse hold and tap, reused fast capture overlay, empty-selection cancel, screenshot, four local API formats and follow-ups.');
   } finally {
-    sendInput('key-up'); sendInput('mouse-up');
+    // 清理注入尽力而为：探针失败不能阻断 app/server/userData 清理，也不能掩盖原始失败原因。
+    try { sendInput('key-up'); } catch (error) { console.error('cleanup key-up failed:', error.message); }
+    try { sendInput('mouse-up'); } catch (error) { console.error('cleanup mouse-up failed:', error.message); }
     await app.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
     if (userData) await fs.rm(userData, { recursive: true, force: true, maxRetries: 3 });
   }
