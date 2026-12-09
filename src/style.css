@@ -271,7 +271,7 @@ html.is-scrolled .glass-topbar{
   border-radius:var(--r-pill);
   background:var(--glass-lens);
   box-shadow:var(--shadow-lens);
-  pointer-events:none;
+  pointer-events:none;transition:none;
 }
 .nav-item{
   position:relative;z-index:1;

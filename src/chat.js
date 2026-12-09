@@ -33,7 +33,7 @@ export async function initChat(app) {
   let conversation = state.messages || [];
   // 滚动跟随：followMode 区分“用户上翻阅读”与“程序贴底”。autoScroll 标记程序滚动窗口，
   // 期间的 scroll 事件不算用户意图；用户 wheel/touch/按键上翻立即解除。
-  let followMode = true, autoScroll = false, smoothScroll = false, autoScrollTimer = 0;
+  let followMode = true, autoScroll = false, smoothScroll = false, autoScrollTimer = 0, lastScrollTop = 0, userScrollUpUntil = 0;
   let renderController = null, autosizeFrame = 0;
   const viewTimers = new Set();
   const later = (fn, ms) => { const timer = setTimeout(() => { viewTimers.delete(timer); fn(); }, ms); viewTimers.add(timer); return timer; };
@@ -56,7 +56,7 @@ export async function initChat(app) {
     const { signal } = renderController;
     for (const timer of viewTimers) clearTimeout(timer);
     viewTimers.clear();
-    clearTimeout(autoScrollTimer); autoScroll = false; smoothScroll = false; followMode = true;
+    clearTimeout(autoScrollTimer); autoScroll = false; smoothScroll = false; followMode = true; lastScrollTop = 0; userScrollUpUntil = 0;
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     if (autosizeFrame) { cancelAnimationFrame(autosizeFrame); autosizeFrame = 0; }
     app.innerHTML = `<section class="chat-window liquid-slab" data-specular><span class="chat-aura-rim" aria-hidden="true"></span>
@@ -101,13 +101,15 @@ export async function initChat(app) {
     scrollNode.addEventListener('scroll', syncFollow, { signal, passive: true });
     scrollNode.addEventListener('scrollend', () => { if (autoScroll && smoothScroll) { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); syncFollow(); } }, { signal, passive: true });
     scrollNode.addEventListener('wheel', (event) => {
-      if (event.deltaY < 0) { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); followMode = false; syncFollow(); }
+      // 滚轮事件发生在 scrollTop 实际变化之前：先立刻退出跟随，绝不同步调 syncFollow() 把 followMode 改回 true。
+      if (event.deltaY < 0) { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); followMode = false; userScrollUpUntil = performance.now() + 260; }
     }, { signal, passive: true });
     scrollNode.addEventListener('touchmove', () => { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); }, { signal, passive: true });
     scrollNode.addEventListener('keydown', (event) => {
-      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); followMode = false; }
+      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer); followMode = false; userScrollUpUntil = performance.now() + 260; }
     }, { signal });
     document.querySelector('#back-to-bottom').addEventListener('click', () => {
+      userScrollUpUntil = 0;
       followMode = true;
       scrollToBottom(true);
       toggleHidden(document.querySelector('#back-to-bottom'), true, { distance: 4, duration: 140 });
@@ -327,9 +329,15 @@ export async function initChat(app) {
     c.scrollTo({ top: c.scrollHeight, behavior: animated ? 'smooth' : 'auto' });
   }
   function syncFollow() {
+    const c = scroller();
+    const top = c ? c.scrollTop : 0;
+    const movingDown = top > lastScrollTop;
+    lastScrollTop = top;
     const button = document.querySelector('#back-to-bottom');
     if (nearBottom()) {
-      followMode = true; autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer);
+      // 用户刚向上滚轮的首帧可能仍在 48px 阈值内，此时只隐藏按钮，不提前把 followMode 改回 true 以免流式输出拽回底部。
+      if (movingDown || performance.now() >= userScrollUpUntil) followMode = true;
+      autoScroll = false; smoothScroll = false; clearTimeout(autoScrollTimer);
       if (button) toggleHidden(button, true, { distance: 6, duration: 140, scale: 0.9 });
     } else if (autoScroll && smoothScroll) {
       clearTimeout(autoScrollTimer);
@@ -400,7 +408,7 @@ export async function initChat(app) {
     answerText = '';
     // 截图已移进问题气泡；直接清空待发送区，避免第一次提问时闪出“还没有选区”。
     if (pending) { state.image = null; strokes = []; imageToken++; baseImage = null; activeTool = null; document.querySelector('#pending-slot').innerHTML = ''; }
-    toggleHidden(document.querySelector('.chat-welcome'), true, { distance: 4, duration: 140 }); input.value = ''; autosize(); setBusy(true); followMode = true; scrollToBottom();
+    toggleHidden(document.querySelector('.chat-welcome'), true, { distance: 4, duration: 140 }); input.value = ''; autosize(); setBusy(true); userScrollUpUntil = 0; followMode = true; scrollToBottom();
     try {
       const result = await bridge.sendChat(annotated ? { text, image: annotated } : { text });
       if (myTurn !== turn) return; // 期间对话已被清空或替换，这个回答不再属于当前界面

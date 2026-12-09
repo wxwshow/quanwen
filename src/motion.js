@@ -1,4 +1,3 @@
-const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const EASE_EXIT = 'cubic-bezier(0.32, 0.72, 0, 1)';
 // Apple 液态玻璃物理弹簧（轻盈顺滑、微过冲 2.2%，用于悬浮透镜、按钮回弹、浮层弹出）
@@ -6,7 +5,7 @@ const EASE_SPRING = 'linear(0, 0.011, 0.043 2.2%, 0.167 5.2%, 0.562 12.2%, 0.858
 const EASE_APPLE = 'cubic-bezier(0.25, 1, 0.5, 1)';
 const hiddenMotions = new WeakMap();
 
-export const prefersReducedMotion = () => reduced.matches;
+export const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function animateIn(node, { distance = 8, x = 0, duration = 280, scale = 1, spring = false } = {}) {
   if (!node || prefersReducedMotion()) return null;
